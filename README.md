@@ -124,7 +124,7 @@ Raising an active alert again renews its time limit. `alert clear` without a nam
 
 Icons are stored in the 30 shared gallery slots of the keyboard and replace pictures other software put there, except those on your normal keys. A new icon takes 5 to 7 seconds to upload, so alert icons are uploaded ahead of time as long as there are free slots. Run `everest-basecamp alert preload` after changing alert files, and add `--forget` if a key ever shows the wrong picture, for example after using another keyboard.
 
-If the daemon does not know the current lighting, it has to reload the profile when an alert ends, which writes to the flash memory of the keyboard. Setting the lighting once from the app or CLI avoids that.
+If the daemon does not know the current lighting, it has to reload the profile when an alert ends, which writes to the flash memory of the keyboard. Setting the lighting once from the app or CLI, saved to flash, avoids that.
 
 Any script can raise an alert, either with the command above or with one line of JSON on the daemon socket:
 
