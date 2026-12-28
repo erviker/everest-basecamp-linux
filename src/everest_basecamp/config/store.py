@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import copy
+import fcntl
+import hashlib
 import json
+import logging
 import os
+import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
 from ..protocol.constants import DOCK_BUTTON_NAMES, DOCK_MENU_APP_NAMES
+
+log = logging.getLogger(__name__)
 
 
 def default_config_path() -> Path:
@@ -141,6 +147,10 @@ class AppConfig:
         default_factory=lambda: {str(i): ProfileConfig(name=f"Profile {i}") for i in range(1, 6)}
     )
 
+    def __post_init__(self) -> None:
+        # What this process last saw on disk, or None for a config that was never loaded
+        self._baseline: dict[str, Any] | None = None
+
     def get_profile(self, index: int) -> ProfileConfig:
         key = str(max(1, min(5, index)))
         if key not in self.profiles:
@@ -165,13 +175,51 @@ def _dict_to_display_key(data: dict[str, Any]) -> DisplayKeyConfig:
 def load_config(path: Path | None = None) -> AppConfig:
     """Load configuration from disk, returning defaults if missing or invalid."""
     cfg_path = path or default_config_path()
-    if not cfg_path.exists():
-        return AppConfig()
     try:
-        raw = json.loads(cfg_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return AppConfig()
+        raw = _read_valid_json(cfg_path)
+    except OSError as exc:
+        log.warning("Cannot read %s, using defaults: %s", cfg_path, exc)
+        raw = None
+    cfg = _parse_config(raw or {})
+    cfg._baseline = asdict(cfg)
+    return cfg
 
+
+def _read_valid_json(cfg_path: Path) -> dict[str, Any] | None:
+    """Return the raw config, or None if it is missing or invalid. Invalid files are copied."""
+    try:
+        data = cfg_path.read_bytes()
+    except FileNotFoundError:
+        return None
+    try:
+        raw: dict[str, Any] = json.loads(data)
+        _check_types(raw, asdict(AppConfig()), "config")
+        _parse_config(raw)
+    except (AttributeError, OverflowError, RecursionError, TypeError, ValueError) as exc:
+        # Named by content, so loading the same bad file again adds no more copies
+        digest = hashlib.sha256(data).hexdigest()[:8]
+        kept = cfg_path.with_name(f"{cfg_path.name}.invalid-{digest}")
+        if not kept.exists():
+            kept.write_bytes(data)
+        log.warning("%s is invalid (%s), kept a copy as %s", cfg_path, exc, kept.name)
+        return None
+    return raw
+
+
+def _check_types(value: Any, default: Any, where: str) -> None:
+    """Raise ``TypeError`` for values that would be misread instead of failing to parse."""
+    if isinstance(default, dict):
+        if not isinstance(value, dict):
+            raise TypeError(f"{where} must be an object")
+        for key in default.keys() & value.keys():
+            _check_types(value[key], default[key], f"{where}.{key}")
+    if isinstance(default, bool) and not isinstance(value, int):
+        raise TypeError(f"{where} must be true or false")
+    if isinstance(default, str) and (value is None or isinstance(value, (dict, list))):
+        raise TypeError(f"{where} must be text")
+
+
+def _parse_config(raw: dict[str, Any]) -> AppConfig:
     dock_raw = raw.get("dock", {})
     menus = default_dock_menus()
     raw_menus = dock_raw.get("menus", {})
@@ -541,11 +589,62 @@ def _merge_patch(cfg: AppConfig, patch: dict[str, Any]) -> list[str]:
     return changes
 
 
+_ACTION_FIELDS = {"action_type", "action_value"}
+
+
+def _merge_changes(
+    old: dict[str, Any], new: dict[str, Any], target: dict[str, Any]
+) -> dict[str, Any]:
+    """Return ``target`` with everything that differs between ``old`` and ``new`` applied."""
+    missing = object()
+    keys = list({**old, **new})
+    changed = {key for key in keys if old.get(key, missing) != new.get(key, missing)}
+    if changed & _ACTION_FIELDS:
+        # Never pair the type from one writer with the value from another
+        changed |= _ACTION_FIELDS
+    result = dict(target)
+    for key in keys:
+        if key not in changed:
+            continue
+        if key not in new:
+            result.pop(key, None)
+        elif isinstance(new[key], dict) and isinstance(result.get(key), dict):
+            result[key] = _merge_changes(old.get(key, {}), new[key], result[key])
+        else:
+            result[key] = new[key]
+    return result
+
+
+def _write_atomic(path: Path, text: str) -> None:
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.", suffix=".tmp")
+    try:
+        with open(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+
+
 def save_config(cfg: AppConfig, path: Path | None = None) -> Path:
-    """Persist configuration atomically to disk."""
+    """Write what changed in ``cfg`` since it was loaded or last saved.
+
+    Changes other processes made in the meantime are kept on disk and copied into ``cfg``.
+    """
     cfg_path = path or default_config_path()
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = cfg_path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(asdict(cfg), indent=2, ensure_ascii=False), encoding="utf-8")
-    tmp.replace(cfg_path)
+    with open(cfg_path.with_name(f"{cfg_path.name}.lock"), "a", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        mine = asdict(cfg)
+        merged = mine
+        raw = _read_valid_json(cfg_path)
+        if raw is not None:
+            # Fill in defaults but keep keys this version does not know
+            disk = _merge_changes({}, asdict(_parse_config(raw)), raw)
+            known = cfg._baseline
+            merged = {**disk, **mine} if known is None else _merge_changes(known, mine, disk)
+        _write_atomic(cfg_path, json.dumps(merged, indent=2, ensure_ascii=False))
+        # Another thread may have edited cfg since it was read above
+        replace_config(cfg, _parse_config(_merge_changes(mine, merged, asdict(cfg))))
+        cfg._baseline = asdict(_parse_config(merged))
     return cfg_path

@@ -562,15 +562,26 @@ class DisplayKeysTab(QWidget):
             }
         )
 
-    def _upload_current(self) -> None:
+    def _save_before_upload(self) -> bool:
+        """Save, and stop the upload if saving picked up a profile switch made elsewhere."""
+        profile = self._config.active_profile
         self._save_current()
+        if self._config.active_profile == profile:
+            return True
+        self.lbl_status.setText("active profile changed, check the keys and upload again")
+        return False
+
+    def _upload_current(self) -> None:
+        if not self._save_before_upload():
+            return
         resp = self._upload_key(self._current_index)
         self.lbl_status.setText(
             f"uploaded D{self._current_index}" if resp.get("ok") else f"error: {resp.get('error')}"
         )
 
     def _upload_all(self) -> None:
-        self._save_current()
+        if not self._save_before_upload():
+            return
         errors: list[str] = []
         for idx in range(1, 5):
             resp = self._upload_key(idx)

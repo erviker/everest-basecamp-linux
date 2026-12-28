@@ -45,6 +45,8 @@ def _dispatch(req: dict[str, Any], direct: bool) -> dict[str, Any]:
         except TimeoutError as exc:
             # The daemon may still be using the keyboard, so never open it a second time
             raise TimeoutError("Daemon did not answer in time, check its log") from exc
+    if req["cmd"] == "reload_config":
+        return {"ok": False, "error": "The daemon is not running"}
     # Direct fallback opens hidraw directly (only when the daemon is not running)
     transport = HidrawTransport()
     with transport:

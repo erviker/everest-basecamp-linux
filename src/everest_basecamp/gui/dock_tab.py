@@ -653,8 +653,8 @@ class DockTab(QWidget):
         resp = self._send(
             {
                 "cmd": "set_dock_settings",
-                "menus": menus,
-                "menu_color": self._menu_color,
+                "menus": self._config.dock.menus,
+                "menu_color": self._config.dock.menu_color,
                 "is_digital_clock": self._config.dock.is_digital_clock,
                 "is_12hr": self._config.dock.is_12hr,
                 "screensaver_enabled": self._config.dock.screensaver_enabled,
