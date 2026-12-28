@@ -262,9 +262,16 @@ class EverestDevice:
         self._cmd(build_set_pc_info(metric, value))
 
     def set_display_key_pic_slots(self, d1: int, d2: int, d3: int, d4: int) -> None:
+        """Set the picture mode shown on display keys D1..D4.
+
+        Each value is 0 (active profile image) or 1..30 (shared gallery
+        override for gallery slot value - 1, stored at SPI NOR
+        0xA4000 + (value - 1) * 0x3000).
+        """
         self._cmd(build_set_display_key_pic(d1, d2, d3, d4))
 
     def get_display_key_pic_slots(self) -> tuple[int, int, int, int]:
+        """Read the picture mode of D1..D4 (0 = active profile, 1..30 = gallery)."""
         reply = self._cmd(build_get_display_key_pic())
         return (reply[4], reply[5], reply[6], reply[7])
 

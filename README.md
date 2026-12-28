@@ -10,7 +10,7 @@ No proprietary Mountain binaries, DLLs, firmware blobs, or artwork are included 
 - **Lighting control**: All hardware effects (Static, Color Wave, Tornado, Breathing, Reactive, Matrix, Custom, Yeti, Off) with color pickers, dual color and rainbow modes, live brightness and speed readouts, direction, fill all keys, and optional flash save
 - **Per key RGB painter**: Interactive ANSI and ISO Norwegian (`Æ`, `Ø`, `Å`, `< >`, ISO Enter) keyboard canvas with hover tooltips, click and drag painting, and right click erase
 - **Key remapping and macros**: Category filtered and searchable key binding panel with live chord preview, one click Restore Default and Disable actions, live keyboard macro recording (fixed or real timing), plain text expansion, step reordering, batch delay editing, and total duration readout
-- **Numpad display keys (D1 to D4)**: 72x72 RGB565 OLED strip showing live previews and action summaries, 4 badge styles (`framed`, `solid_bar`, `minimal`, `split`), 13 built in geometric vector icons, 2 line text support, full background/text/accent color pickers, 5 hardware presets, Upload All 4 action, slot mapping (`1..5`), and contextual Linux PC action hints
+- **Numpad display keys (D1 to D4)**: 72x72 RGB565 OLED strip showing live previews and action summaries, 4 badge styles (`framed`, `solid_bar`, `minimal`, `split`), 13 built in geometric vector icons, 2 line text support, full background/text/accent color pickers, 5 hardware presets, Upload All 4 action, picture mode mapping (`0` = active profile, `1..30` = shared gallery), and contextual Linux PC action hints
 - **AI hooks and built in MCP server**: Macro DSL compiler (`Ctrl+Shift+C, wait:50, Enter`), validated JSON config patching, pluggable local CLI command hooks or OpenAI compatible endpoints (API key read from environment variable only), GUI AI Hooks assistant dialog, and stdio JSON-RPC 2.0 MCP server (`everest-basecamp mcp`)
 - **Media Dock integration**: Full support for all 8 dial apps (Clock/Stopwatch/Timer, Profile, Lighting Mode, Volume, Brightness, PC Info, rolling 60 s APM counter, and Custom Mode host actions), show/hide menu toggles, accent color, display brightness sync, turn off timer, pixel shift, `Timer End` desktop notifications, 240x204 screensaver upload/reset, live 128x32 profile banner preview and upload, and opt in subdevice firmware probing
 - **Daemon and CLI**: Background Unix domain socket daemon (`${XDG_RUNTIME_DIR}/everest-basecamp.sock`) paired with full CLI control and optional `--direct` fallback
@@ -54,7 +54,7 @@ everest-basecamp game-mode on
 everest-basecamp lighting set static --color "#00aaff" --brightness 80
 everest-basecamp lighting set wave --rainbow --speed 60 --direction right
 everest-basecamp display-key-slots --get
-everest-basecamp display-key-slots --set 1 1 1 1
+everest-basecamp display-key-slots --set 0 0 0 0
 everest-basecamp dock sync-clock
 everest-basecamp dock status
 everest-basecamp dock menus --enable clock,volume,pc_info,apm,custom_mode

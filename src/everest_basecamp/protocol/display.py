@@ -492,8 +492,10 @@ def build_start_pic_update(
       [3..5]   data length (24 bit LE)
       [6..7]   16 bit checksum (LE)
       [8..9]   00 00
-      [10]     pic mode (0x02 for normal pictures, 0x03 for numpad pic slot 6)
-      [11]     target pic slot (1 for screensaver, 2..6 for banner, 1..5 for D1..D4)
+      [10]     pic mode (0x02 for per-profile pictures, 0x03 for shared gallery)
+      [11]     target pic slot (1 for screensaver, 2..6 for banner, 1..5 for D1..D4
+                per-profile images stored at 0x50000 + profile * 0xC000 + key * 0x3000,
+                0..29 for shared gallery images at 0xA4000 + slot * 0x3000)
       [12]     target sub item (0..3 for D1..D4, 0 for Media Dock)
     """
     return pad64(
@@ -518,14 +520,26 @@ def build_start_pic_update(
 
 
 def build_set_display_key_pic(d1: int, d2: int, d3: int, d4: int) -> bytes:
-    """Build SetDisplayKeyPic packet: 1C 00 00 00 <d1> <d2> <d3> <d4>."""
+    """Build SetDisplayKeyPic packet: 1C 00 00 00 <d1> <d2> <d3> <d4>.
+
+    Each value selects the picture mode for that display key:
+    0 = active profile image (per-profile custom image when the custom bit is
+    set, else the factory default at 0x50000 + key * 0x3000),
+    1..30 = shared gallery override for gallery slot (value - 1), stored at
+    SPI NOR 0xA4000 + (value - 1) * 0x3000. Values above 30 are clamped to 0
+    by the Numpad firmware.
+    """
     return pad64(
         bytes([CMD_DISPLAY_KEY_PIC, 0x00, 0x00, 0x00, d1 & 0xFF, d2 & 0xFF, d3 & 0xFF, d4 & 0xFF])
     )
 
 
 def build_get_display_key_pic() -> bytes:
-    """Build GetDisplayKeyPic packet: 1C 00 00 01."""
+    """Build GetDisplayKeyPic packet: 1C 00 00 01.
+
+    Returns the per-key picture mode bytes: 0 = active profile image,
+    1..30 = shared gallery override.
+    """
     return pad64(bytes([CMD_DISPLAY_KEY_PIC, 0x00, 0x00, 0x01]))
 
 

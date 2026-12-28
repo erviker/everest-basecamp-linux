@@ -355,7 +355,7 @@ class DisplayKeysTab(QWidget):
         right.addSpacing(10)
         right.addWidget(make_hairline())
         right.addSpacing(6)
-        right.addWidget(make_section_header("Active Picture Slots", "slots 1..5"))
+        right.addWidget(make_section_header("Active Picture Mode", "0 = profile, 1..30 = gallery"))
 
         sgrid = QGridLayout()
         sgrid.setHorizontalSpacing(10)
@@ -364,8 +364,12 @@ class DisplayKeysTab(QWidget):
         for idx in range(4):
             sgrid.addWidget(_fl(f"D{idx + 1}"), 0, idx * 2)
             cmb = QComboBox()
-            for slot in range(1, 6):
-                cmb.addItem(str(slot), slot)
+            cmb.addItem("Auto", 0)
+            for slot in range(1, 31):
+                cmb.addItem(f"G{slot}", slot)
+            cmb.setToolTip(
+                "0 (Auto) = active profile image, 1..30 (G1..G30) = shared gallery override"
+            )
             self._slot_combos.append(cmb)
             sgrid.addWidget(cmb, 0, idx * 2 + 1)
         right.addLayout(sgrid)

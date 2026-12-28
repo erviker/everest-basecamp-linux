@@ -376,10 +376,10 @@ class EverestDaemon:
         if cmd == "set_display_key_slots":
             raw_slots = req["slots"]
             if not isinstance(raw_slots, list) or len(raw_slots) != 4:
-                raise ValueError("slots must be a list of 4 integers (1..5)")
+                raise ValueError("slots must be a list of 4 integers (0..30)")
             vals = [int(v) for v in raw_slots]
-            if not all(1 <= v <= 5 for v in vals):
-                raise ValueError("Each display key slot must be between 1 and 5")
+            if not all(0 <= v <= 30 for v in vals):
+                raise ValueError("Each display key slot must be between 0 and 30")
             dev.set_display_key_pic_slots(vals[0], vals[1], vals[2], vals[3])
             return {"ok": True, "slots": vals}
         if cmd == "set_profile":
@@ -506,10 +506,10 @@ class EverestDaemon:
             time.sleep(0.35)
             try:
                 slots = list(dev.get_display_key_pic_slots())
-                if len(slots) == 4 and slots[key_index - 1] != profile:
-                    safe_slots = [s if 1 <= s <= 5 else profile for s in slots]
-                    safe_slots[key_index - 1] = profile
-                    dev.set_display_key_pic_slots(*safe_slots)
+                if len(slots) == 4 and slots[key_index - 1] != 0:
+                    next_slots = [s if 0 <= s <= 30 else 0 for s in slots]
+                    next_slots[key_index - 1] = 0
+                    dev.set_display_key_pic_slots(*next_slots)
             except (TransportError, TimeoutError, DeviceCommandError):
                 pass
             return {"ok": True}

@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from PIL import Image
 
 from everest_basecamp.cli.main import build_parser
 from everest_basecamp.config.store import AppConfig, DisplayKeyConfig, load_config, save_config
@@ -19,6 +21,8 @@ class _FakeDevice:
     def __init__(self) -> None:
         self.game_mode: bool | None = None
         self.slots: tuple[int, int, int, int] = (1, 2, 3, 4)
+        self.upload_calls: list[tuple[int, int]] = []
+        self.slot_set_calls: list[tuple[int, int, int, int]] = []
 
     def set_game_mode(self, enabled: bool) -> None:
         self.game_mode = enabled
@@ -28,6 +32,10 @@ class _FakeDevice:
 
     def set_display_key_pic_slots(self, d1: int, d2: int, d3: int, d4: int) -> None:
         self.slots = (d1, d2, d3, d4)
+        self.slot_set_calls.append((d1, d2, d3, d4))
+
+    def upload_display_key_image(self, key_index: int, payload: bytes, profile: int = 1) -> None:
+        self.upload_calls.append((key_index, profile))
 
     def get_subdevice_fw(self) -> dict[str, SubDeviceInfo | None]:
         return {
@@ -75,14 +83,24 @@ def test_daemon_new_ipc_commands(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert res_slots == {"ok": True, "slots": [1, 2, 3, 4]}
 
     res_set = daemon._exec_device_cmd(
-        fake, "set_display_key_slots", {"slots": [2, 3, 4, 5]}  # type: ignore[arg-type]
+        fake, "set_display_key_slots", {"slots": [0, 0, 0, 0]}  # type: ignore[arg-type]
     )
-    assert res_set == {"ok": True, "slots": [2, 3, 4, 5]}
-    assert fake.slots == (2, 3, 4, 5)
+    assert res_set == {"ok": True, "slots": [0, 0, 0, 0]}
+    assert fake.slots == (0, 0, 0, 0)
+
+    res_set2 = daemon._exec_device_cmd(
+        fake, "set_display_key_slots", {"slots": [0, 1, 15, 30]}  # type: ignore[arg-type]
+    )
+    assert res_set2 == {"ok": True, "slots": [0, 1, 15, 30]}
+    assert fake.slots == (0, 1, 15, 30)
 
     with pytest.raises(ValueError):
         daemon._exec_device_cmd(
-            fake, "set_display_key_slots", {"slots": [1, 2, 3, 6]}  # type: ignore[arg-type]
+            fake, "set_display_key_slots", {"slots": [-1, 0, 0, 0]}  # type: ignore[arg-type]
+        )
+    with pytest.raises(ValueError):
+        daemon._exec_device_cmd(
+            fake, "set_display_key_slots", {"slots": [0, 0, 0, 31]}  # type: ignore[arg-type]
         )
 
     res_sub = daemon._exec_device_cmd(fake, "subdevices", {})  # type: ignore[arg-type]
@@ -93,6 +111,37 @@ def test_daemon_new_ipc_commands(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     res_info = daemon._exec_device_cmd(fake, "info", {"subdevices": True})  # type: ignore[arg-type]
     assert res_info["info"]["game_mode"] is True
     assert res_info["info"]["subdevices"]["dock"]["pid"] == "0x7a1f"
+
+
+def test_daemon_upload_display_key_clears_stale_gallery_slot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.setattr(time, "sleep", lambda *_args, **_kwargs: None)
+
+    daemon = EverestDaemon(socket_path=tmp_path / "test.sock")
+    img_path = tmp_path / "badge.png"
+    Image.new("RGB", (72, 72), (200, 30, 30)).save(img_path, "PNG")
+
+    # Stale shared-gallery override on D2 is reset to 0 so the new badge shows
+    fake = _FakeDevice()
+    fake.slots = (1, 1, 1, 1)
+    req = {"key_index": 2, "profile": 1, "image_path": str(img_path)}
+    res = daemon._exec_device_cmd(fake, "upload_display_key", req)  # type: ignore[arg-type]
+    assert res == {"ok": True}
+    assert fake.upload_calls == [(2, 1)]
+    assert fake.slot_set_calls == [(1, 0, 1, 1)]
+    assert fake.slots == (1, 0, 1, 1)
+
+    # Slot already 0 (auto): no redundant SetDisplayKeyPic is sent
+    fake_clean = _FakeDevice()
+    fake_clean.slots = (0, 0, 0, 0)
+    req2 = {"key_index": 1, "profile": 1, "image_path": str(img_path)}
+    res2 = daemon._exec_device_cmd(fake_clean, "upload_display_key", req2)  # type: ignore[arg-type]
+    assert res2 == {"ok": True}
+    assert fake_clean.upload_calls == [(1, 1)]
+    assert fake_clean.slot_set_calls == []
+    assert fake_clean.slots == (0, 0, 0, 0)
 
 
 def test_cli_new_subcommands() -> None:
@@ -106,8 +155,11 @@ def test_cli_new_subcommands() -> None:
     args_get = parser.parse_args(["display-key-slots", "--get"])
     assert args_get.get is True
 
-    args_set = parser.parse_args(["display-key-slots", "--set", "1", "2", "3", "4"])
-    assert args_set.set == [1, 2, 3, 4]
+    args_set = parser.parse_args(["display-key-slots", "--set", "0", "0", "0", "0"])
+    assert args_set.set == [0, 0, 0, 0]
+
+    args_set2 = parser.parse_args(["display-key-slots", "--set", "0", "1", "15", "30"])
+    assert args_set2.set == [0, 1, 15, 30]
 
 
 def test_gui_navigation_and_profile_reload(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

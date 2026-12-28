@@ -38,7 +38,7 @@ Sent via `HIDIOCSFEATURE(65)` and polled via `HIDIOCGFEATURE(65)`:
 | Select Target | `AA 55 21 <target>` | `0`=keyboard, `1`=Media Dock info, `2`=Numpad info, `3`=Media Dock pic flash, `4`=Numpad pic flash |
 | Get Device Info | `AA 55 80` | Returns `vid` (`u16 LE`), `pid` (`u16 LE`), `fwVer` (`u16 LE`), `bootloadVer` (`u16 LE`) |
 | Query Pic Status | `AA 55 22` | Returns echoed cmd at `reply[2]`, status at `reply[3]` (`FA`=OK, `FB`=busy, `FE`=error), and active target at `reply[4]` |
-| Start Pic Update | `AA 55 10 <len:3LE> <csum:2LE> 00 00 <mode:1> <pic:1> <sub:1>` | Initiates RGB565 LE picture upload (`0x1000c2a0`, `mode=0x02`, `0x03` for numpad slot 6) |
+| Start Pic Update | `AA 55 10 <len:3LE> <csum:2LE> 00 00 <mode:1> <pic:1> <sub:1>` | Initiates RGB565 LE picture upload (`0x1000c2a0`, `mode=0x02` for per-profile pictures, `0x03` for shared gallery uploads with `pic` `0..29`) |
 | Abort Pic Update | `AA 55 7F` | Aborts an active or interrupted picture upload (`0x1000d550`) |
 
 Subdevice VID/PID verified in `GetSubDeviceInfo` (`0x10005e30`):
@@ -60,8 +60,8 @@ Subdevice VID/PID verified in `GetSubDeviceInfo` (`0x10005e30`):
 | `SetVolumeInfo` | `11 83 00 00 <0..100>` | Updates Media Dock volume screen |
 | `SetClockInfo` | `11 84 00 01 00 00 <month> <day> <hour> <min> <sec> <isDigital> <is12hr>` | Syncs Media Dock clock (`SDKDLL` `0x100093c0`) |
 | `GetClockInfo` | `11 84 00 00` | Reads `isDigital` at reply byte `11` and `is12hr` at reply byte `12` (`SDKDLL` `0x10009490`) |
-| `SetDisplayKeyPic` | `1C 00 00 00 <d1> <d2> <d3> <d4>` | Exact `SDKDLL` `0x10009000` writes `[0x1C, 0x00, 0x00, 0x00, d1, d2, d3, d4]` |
-| `GetDisplayKeyPic` | `1C 00 00 01` | Reads active picture index for D1..D4 |
+| `SetDisplayKeyPic` | `1C 00 00 00 <d1> <d2> <d3> <d4>` | Exact `SDKDLL` `0x10009000` writes `[0x1C, 0x00, 0x00, 0x00, d1, d2, d3, d4]`. Per-key picture mode: `0` = active profile image, `1..30` = shared gallery override (`0xA4000 + (slot - 1) * 0x3000`), values `> 30` clamped to `0` by Numpad firmware |
+| `GetDisplayKeyPic` | `1C 00 00 01` | Reads per-key picture mode for D1..D4 (`0` = active profile, `1..30` = shared gallery override) |
 | `SetSyncEffect` | `12 <0\|1> 00 00 <delayMs>` | Enables sync effect |
 | `SetMainBrightness` | `12 <2\|3>` | `2`=off, `3`=on |
 | `EnableKeyFunc` | `12 <4\|5>` | `4`=off, `5`=on |
@@ -127,9 +127,18 @@ Subdevice VID/PID verified in `GetSubDeviceInfo` (`0x10005e30`):
 
 - Media Dock screensaver (`byTargetDev=0`, `byTargetPic=1`): `240×204` (`97920` bytes = `0x17E80`)
 - Media Dock status banner (`byTargetDev=0`, `byTargetPic=2..6`): `128×32` (`8192` bytes = `0x2000`)
-- Numpad Display Keys D1 to D4 (`byTargetDev=1`, `byTargetSubItem=0..3`, `byTargetPic=1..5`): `72×72` (`10368` bytes = `0x2880`)
+- Numpad Display Keys D1 to D4 (`byTargetDev=1`, `byTargetSubItem=0..3`, `byTargetPic=1..5`, `pic_mode=0x02`): `72×72` (`10368` bytes = `0x2880`)
+- Numpad shared gallery (`byTargetDev=1`, `byTargetSubItem=0`, `pic_mode=0x03`, `byTargetPic=0..29`): `72×72`, selected per key via `SetDisplayKeyPic` values `1..30`
 - Conversion: top to bottom, left to right, RGB565 little endian: `((R >> 3) << 11) | ((G >> 2) << 5) | (B >> 3)`
 - Sequence (`0x1000c2a0` / `0x1000c710` / `0x1000cad0`): `SelectTarget(3 or 4)` -> `QueryPicStatus(0x22)` -> `StartPicUpdate(0x10)` (replies keep the `AA 55 <cmd>` prefix with status at `reply[3]`) -> wait for sector erase -> send 64 byte feature report chunks until all bytes sent (`AA 55 10 <status> <rx_bytes:3LE> [<csum:2LE> <commit:1>]`, accepting `0xFC` or `0xFA` with matching cumulative byte count, retrying `0xFB` busy, and aborting with `AA 55 7F` on failure) -> `SelectTarget(0)`
+
+### Numpad SPI NOR flash map (verified from `tkl_v57.bin` and `numpad_v20.bin`)
+
+- `0x50000 + key * 0x3000` (`key` `0..3`): factory default D1..D4 images
+- `0x50000 + profile * 0xC000 + key * 0x3000` (`profile` `1..5`, `0xC000` per profile, `0x3000` per key): per-profile custom images spanning `0x5C000..0x97FFF`
+- `0xA4000 + slot * 0x3000` (`slot` `0..29`): shared gallery images
+
+`SetDisplayKeyPic` (`1C`) picture modes: `0` = active profile image (the active profile's custom image when its custom-image bitmask bit is set, else the factory default), `1..30` = shared gallery override for gallery slot `value - 1`. Values above `30` are clamped to `0` by the Numpad firmware. On commit (`0xFA`) the TKL sets the custom-image bitmask (`0x200002f0 + profile - 1`) and refreshes the Numpad LCD.
 
 ## Asynchronous Input Reports
 

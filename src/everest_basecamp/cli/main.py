@@ -92,8 +92,8 @@ def _dispatch(req: dict[str, Any], direct: bool) -> dict[str, Any]:
             return {"ok": True, "slots": list(dev.get_display_key_pic_slots())}
         if cmd == "set_display_key_slots":
             vals = [int(v) for v in req["slots"]]
-            if len(vals) != 4 or not all(1 <= v <= 5 for v in vals):
-                raise ValueError("slots must contain 4 integers between 1 and 5")
+            if len(vals) != 4 or not all(0 <= v <= 30 for v in vals):
+                raise ValueError("slots must contain 4 integers between 0 and 30")
             dev.set_display_key_pic_slots(vals[0], vals[1], vals[2], vals[3])
             return {"ok": True, "slots": vals}
         if cmd == "set_profile":
@@ -196,8 +196,8 @@ def build_parser() -> argparse.ArgumentParser:
         nargs=4,
         type=int,
         metavar=("D1", "D2", "D3", "D4"),
-        choices=[1, 2, 3, 4, 5],
-        help="Set active picture slots (1..5) for D1..D4",
+        choices=range(0, 31),
+        help="Set picture mode per key: 0 = active profile, 1..30 = shared gallery override",
     )
 
     p_prof = sub.add_parser("profile", help="Manage hardware profiles")
