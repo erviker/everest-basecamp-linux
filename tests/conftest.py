@@ -19,6 +19,7 @@ def _keep_qapp_alive() -> Any:
     global _QAPP
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     try:
+        from PySide6.QtCore import QEvent
         from PySide6.QtWidgets import QApplication
     except ImportError:
         yield None
@@ -26,6 +27,11 @@ def _keep_qapp_alive() -> Any:
     if _QAPP is None:
         _QAPP = QApplication.instance() or QApplication([])
     yield _QAPP
+    # Widgets that outlive the tests can crash the interpreter on exit
+    for widget in _QAPP.topLevelWidgets():
+        widget.close()
+        widget.deleteLater()
+    _QAPP.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
 
 @pytest.fixture(autouse=True)

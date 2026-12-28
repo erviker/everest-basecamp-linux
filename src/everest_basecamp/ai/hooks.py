@@ -31,6 +31,7 @@ from ..protocol.lighting import parse_hex_color
 from .macro_dsl import (
     build_capability_schema,
     compile_macro_sequence,
+    find_key_by_name,
     resolve_action_value,
     resolve_key_entry,
     text_to_macro_steps,
@@ -172,6 +173,8 @@ def parse_action_plan(raw: str | dict[str, Any], layout: str = "iso_no") -> AiAc
                     continue
                 key_ref = raw_step.get("key_byte", raw_step.get("key"))
                 entry = resolve_key_entry(key_ref, keymap) if key_ref is not None else None
+                if "key_byte" not in raw_step and len(str(key_ref)) == 1:
+                    entry = find_key_by_name(str(key_ref), keymap)
                 if entry is not None:
                     kb = int(entry["dll_id"])
                     kname = str(entry["full_name"])
