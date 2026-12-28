@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -128,6 +128,13 @@ class AiConfig:
 
 
 @dataclass
+class PluginsConfig:
+    """Optional plugins. Changed only through ``set_plugin_enabled``."""
+
+    enabled: list[str] = field(default_factory=list)
+
+
+@dataclass
 class AppConfig:
     """Root application configuration."""
 
@@ -136,6 +143,7 @@ class AppConfig:
     game_mode: bool = False
     dock: DockConfig = field(default_factory=DockConfig)
     ai: AiConfig = field(default_factory=AiConfig)
+    plugins: PluginsConfig = field(default_factory=PluginsConfig)
     profiles: dict[str, ProfileConfig] = field(
         default_factory=lambda: {str(i): ProfileConfig(name=f"Profile {i}") for i in range(1, 6)}
     )
@@ -159,6 +167,13 @@ def _dict_to_display_key(data: dict[str, Any]) -> DisplayKeyConfig:
         action_type=str(data.get("action_type", "none")),
         action_value=str(data.get("action_value", "")),
     )
+
+
+def _dict_to_plugins(raw: Any) -> PluginsConfig:
+    names = raw.get("enabled") if isinstance(raw, dict) else None
+    if not isinstance(names, list):
+        return PluginsConfig()
+    return PluginsConfig(enabled=[name for name in names if isinstance(name, str)])
 
 
 def load_config(path: Path | None = None) -> AppConfig:
@@ -252,6 +267,7 @@ def load_config(path: Path | None = None) -> AppConfig:
         game_mode=bool(raw.get("game_mode", False)),
         dock=dock,
         ai=ai,
+        plugins=_dict_to_plugins(raw.get("plugins")),
         profiles=profiles,
     )
 
@@ -491,8 +507,27 @@ def apply_config_patch(cfg: AppConfig, patch: dict[str, Any]) -> list[str]:
 
 
 def save_config(cfg: AppConfig, path: Path | None = None) -> Path:
-    """Persist configuration atomically to disk."""
+    """Persist configuration atomically to disk.
+
+    An existing file keeps its own ``plugins`` section, so a program holding an older
+    config cannot switch plugins on or off.
+    """
     cfg_path = path or default_config_path()
+    if cfg_path.exists():
+        cfg = replace(cfg, plugins=load_config(cfg_path).plugins)
+    return _write_config(cfg, cfg_path)
+
+
+def set_plugin_enabled(name: str, enabled: bool, path: Path | None = None) -> None:
+    """Switch one plugin on or off on disk."""
+    cfg_path = path or default_config_path()
+    cfg = load_config(cfg_path)
+    names = [n for n in cfg.plugins.enabled if n != name]
+    cfg.plugins.enabled = [*names, name] if enabled else names
+    _write_config(cfg, cfg_path)
+
+
+def _write_config(cfg: AppConfig, cfg_path: Path) -> Path:
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = cfg_path.with_suffix(".tmp")
     tmp.write_text(json.dumps(asdict(cfg), indent=2, ensure_ascii=False), encoding="utf-8")
