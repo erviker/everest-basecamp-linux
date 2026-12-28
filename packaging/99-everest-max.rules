@@ -1,0 +1,3 @@
+# Mountain Everest Max keyboard (3282:0001)
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3282", ATTRS{idProduct}=="0001", MODE="0660", GROUP="users", TAG+="uaccess"
+SUBSYSTEM=="usb", ATTR{idVendor}=="3282", ATTR{idProduct}=="0001", MODE="0660", GROUP="users", TAG+="uaccess"

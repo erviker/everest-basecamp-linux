@@ -1,0 +1,46 @@
+{
+  "special": {
+    "disable": 0,
+    "default": 255
+  },
+  "media": {
+    "next_track": 180,
+    "prev_track": 181,
+    "stop": 182,
+    "play_pause": 183,
+    "mute": 184,
+    "volume_up": 187,
+    "volume_down": 188
+  },
+  "mouse": {
+    "left_click": 257,
+    "right_click": 258,
+    "middle_click": 259,
+    "forward": 260,
+    "backward": 261,
+    "scroll_up": 304,
+    "scroll_down": 305
+  },
+  "profile": {
+    "profile_1": 160,
+    "profile_2": 161,
+    "profile_3": 162,
+    "profile_4": 163,
+    "profile_5": 164,
+    "profile_cycle": 210,
+    "profile_prev": 211,
+    "profile_next": 212
+  },
+  "system": {
+    "shutdown": 128,
+    "sleep": 129,
+    "calculator": 195,
+    "browser": 198
+  },
+  "modifiers": {
+    "ctrl": 1,
+    "shift": 2,
+    "alt": 4,
+    "win": 8
+  }
+}
