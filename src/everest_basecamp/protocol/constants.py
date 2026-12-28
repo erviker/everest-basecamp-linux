@@ -63,6 +63,7 @@ TIMEOUT_SAVE_FLASH = 1.3
 TIMEOUT_SET_EXTEND = 2.8
 TIMEOUT_RESET_KEYS = 3.0
 TIMEOUT_RESET_PIC = 5.0
+TIMEOUT_ABORT_PIC = 2.0
 TIMEOUT_PIC_QUERY = 1.0
 
 # Async event report IDs (ignored while matching command replies)

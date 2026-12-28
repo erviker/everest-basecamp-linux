@@ -14,6 +14,7 @@ from typing import Optional
 
 from ..protocol.constants import (
     HIDRAW_REPORT_SIZE,
+    REPLY_ERROR_HEADER,
     REPORT_SIZE,
     TIMEOUT_DEFAULT,
     USB_PID,
@@ -183,7 +184,10 @@ class HidrawTransport(HidTransport):
                         f"Timed out after {timeout:.2f}s waiting for reply to {packet[:2].hex(' ')}"
                     )
                 try:
-                    return self._replies.get(timeout=remaining)
+                    reply = self._replies.get(timeout=remaining)
+                    # Firmware echoes the command. Drop late replies to earlier commands.
+                    if reply[:2] == packet[:2] or reply.startswith(REPLY_ERROR_HEADER):
+                        return reply
                 except queue.Empty as exc:
                     raise TimeoutError(
                         f"Timed out after {timeout:.2f}s waiting for reply to {packet[:2].hex(' ')}"

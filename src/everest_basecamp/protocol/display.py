@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import logging
 import shutil
 import subprocess
 from pathlib import Path
 from typing import Callable, Optional
 
 from PIL import Image, ImageDraw, ImageFont
+
+log = logging.getLogger(__name__)
 
 _CACHED_BOLD_FONT_PATH: Optional[str] = None
 _FONT_SEARCHED = False
@@ -46,6 +49,7 @@ def _load_bold_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
 
 from .constants import (
     CMD_DISPLAY_KEY_PIC,
+    CMD_EXIT_PIC_MODE,
     DISPLAY_KEY_SIZE,
     DOCK_BANNER_SIZE,
     DOCK_SCREENSAVER_SIZE,
@@ -473,9 +477,13 @@ def build_query_pic_status() -> bytes:
     return pad64(bytes([0xAA, 0x55, 0x22]))
 
 
-def build_abort_pic_update() -> bytes:
-    """Build AA 55 7F abort feature report (64 bytes, SDKDLL 0x1000d550)."""
-    return pad64(bytes([0xAA, 0x55, 0x7F]))
+def build_exit_pic_mode() -> bytes:
+    """Build 1D 00 output report that aborts a picture transfer (SDKDLL 0x1000a1c0).
+
+    This is the only output command the TKL firmware accepts during a transfer.
+    AA 55 7F is ResetDevice, not an abort, and must never be sent here.
+    """
+    return pad64(bytes(CMD_EXIT_PIC_MODE))
 
 
 def build_start_pic_update(
@@ -560,12 +568,14 @@ def upload_rgb565_image(
     sub_item: int = 0,
     max_retries: int = 20,
     sleep_fn: Optional[Callable[[float], None]] = None,
+    abort: Optional[Callable[[], None]] = None,
 ) -> None:
     """Execute the full StartPicUpdate feature report transfer sequence.
 
     ``target_dev`` is 0 for Media Dock or 1 for Numpad display keys (D1..D4).
     ``pic_slot`` is 1 for dock screensaver (240x204), 2..6 for banner (128x32),
     or 1..5 for display key profile slot (72x72).
+    ``abort`` runs on failure, before the keyboard target is restored.
     """
     if target_dev == 0:
         expected_size = DOCK_SCREENSAVER_SIZE if pic_slot == 1 else DOCK_BANNER_SIZE
@@ -698,14 +708,13 @@ def upload_rgb565_image(
                 raise TimeoutError(f"Device remained busy during chunk {idx + 1}/{total_chunks}")
         completed = True
     finally:
-        if not completed:
+        if not completed and abort is not None:
             try:
-                set_feature(build_abort_pic_update())
-                _sleep(0.05)
-            except Exception:
-                pass
+                abort()
+            except Exception as exc:
+                log.error("Could not abort picture transfer: %s", exc)
         try:
             set_feature(build_select_target(TARGET_KEYBOARD))
             _sleep(0.03)
-        except Exception:
-            pass
+        except Exception as exc:
+            log.error("Could not restore keyboard target: %s", exc)

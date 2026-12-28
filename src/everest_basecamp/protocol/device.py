@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 import struct
 import time
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Mapping, Sequence
 
-from ..transport.base import HidTransport
+from ..transport.base import HidTransport, TransportError
 from .constants import (
     CMD_GET_FW_INFO,
     CMD_GET_FW_LAYOUT,
@@ -20,6 +21,7 @@ from .constants import (
     TARGET_DOCK_INFO,
     TARGET_KEYBOARD,
     TARGET_NUMPAD_INFO,
+    TIMEOUT_ABORT_PIC,
     TIMEOUT_DEFAULT,
     TIMEOUT_RESET_PIC,
     TIMEOUT_SAVE_FLASH,
@@ -28,6 +30,7 @@ from .constants import (
     pad64,
 )
 from .display import (
+    build_exit_pic_mode,
     build_get_device_info_feature,
     build_get_display_key_pic,
     build_select_target,
@@ -58,6 +61,8 @@ from .lighting import (
     build_switch_profile,
     build_switch_to_custom,
 )
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -275,6 +280,47 @@ class EverestDevice:
         reply = self._cmd(build_get_display_key_pic())
         return (reply[4], reply[5], reply[6], reply[7])
 
+    def abort_picture_transfer(self) -> None:
+        """Leave picture transfer mode (1D 00) without touching the image data."""
+        self._cmd(build_exit_pic_mode(), timeout=TIMEOUT_ABORT_PIC)
+
+    def recover_interrupted_transfer(self) -> bool:
+        """Abort a transfer left over from a killed process. Returns True if one was found."""
+        try:
+            self.get_fw_info()
+            return False
+        except DeviceCommandError:
+            pass
+        self.abort_picture_transfer()
+        self.transport.set_feature(build_select_target(TARGET_KEYBOARD))
+        self.get_fw_info()
+        return True
+
+    def _upload_picture(
+        self, payload: bytes, target_dev: int, pic_slot: int, sub_item: int
+    ) -> None:
+        """Upload a picture, aborting and retrying once on failure like SDKDLL 0x1000cfc0."""
+        for attempt in (1, 2):
+            try:
+                upload_rgb565_image(
+                    set_feature=self.transport.set_feature,
+                    get_feature=self.transport.get_feature,
+                    payload=payload,
+                    target_dev=target_dev,
+                    pic_slot=pic_slot,
+                    sub_item=sub_item,
+                    sleep_fn=time.sleep,
+                    abort=self.abort_picture_transfer,
+                )
+                return
+            except TransportError:
+                raise
+            except (RuntimeError, TimeoutError) as exc:
+                if attempt == 2:
+                    raise
+                log.warning("Picture upload failed, retrying once: %s", exc)
+                time.sleep(0.5)
+
     def upload_display_key_image(
         self,
         key_index: int,
@@ -286,40 +332,31 @@ class EverestDevice:
             raise ValueError(f"Display key index must be 1..4, got {key_index}")
         if not 1 <= profile <= 5:
             raise ValueError(f"Profile must be 1..5, got {profile}")
-        upload_rgb565_image(
-            set_feature=self.transport.set_feature,
-            get_feature=self.transport.get_feature,
+        self._upload_picture(
             payload=rgb565_payload,
             target_dev=1,
             pic_slot=profile,
             sub_item=key_index - 1,
-            sleep_fn=time.sleep,
         )
 
     def upload_dock_screensaver(self, rgb565_payload: bytes) -> None:
         """Upload a 240x204 RGB565 LE screensaver image to the Media Dock."""
-        upload_rgb565_image(
-            set_feature=self.transport.set_feature,
-            get_feature=self.transport.get_feature,
+        self._upload_picture(
             payload=rgb565_payload,
             target_dev=0,
             pic_slot=1,
             sub_item=0,
-            sleep_fn=time.sleep,
         )
 
     def upload_dock_profile_banner(self, profile: int, rgb565_payload: bytes) -> None:
         """Upload a 128x32 RGB565 LE profile banner image to Media Dock slot 2..6."""
         if not 1 <= profile <= 5:
             raise ValueError(f"Profile must be 1..5, got {profile}")
-        upload_rgb565_image(
-            set_feature=self.transport.set_feature,
-            get_feature=self.transport.get_feature,
+        self._upload_picture(
             payload=rgb565_payload,
             target_dev=0,
             pic_slot=profile + 1,
             sub_item=0,
-            sleep_fn=time.sleep,
         )
 
     def reset_dock_screensaver(self, mask: int = 1) -> None:

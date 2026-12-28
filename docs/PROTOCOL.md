@@ -39,7 +39,7 @@ Sent via `HIDIOCSFEATURE(65)` and polled via `HIDIOCGFEATURE(65)`:
 | Get Device Info | `AA 55 80` | Returns `vid` (`u16 LE`), `pid` (`u16 LE`), `fwVer` (`u16 LE`), `bootloadVer` (`u16 LE`) |
 | Query Pic Status | `AA 55 22` | Returns echoed cmd at `reply[2]`, status at `reply[3]` (`FA`=OK, `FB`=busy, `FE`=error), and active target at `reply[4]` |
 | Start Pic Update | `AA 55 10 <len:3LE> <csum:2LE> 00 00 <mode:1> <pic:1> <sub:1>` | Initiates RGB565 LE picture upload (`0x1000c2a0`, `mode=0x02` for per-profile pictures, `0x03` for shared gallery uploads with `pic` `0..29`) |
-| Abort Pic Update | `AA 55 7F` | Aborts an active or interrupted picture upload (`0x1000d550`) |
+| Reset Device | `AA 55 7F` | Reboots the TKL MCU (`0x1000d550`). Not an abort and never sent by this project. During a transfer it counts as image data |
 
 Subdevice VID/PID verified in `GetSubDeviceInfo` (`0x10005e30`):
 - Subdevice 0 (Media Dock): `0x060B:0x7A1F`
@@ -130,7 +130,8 @@ Subdevice VID/PID verified in `GetSubDeviceInfo` (`0x10005e30`):
 - Numpad Display Keys D1 to D4 (`byTargetDev=1`, `byTargetSubItem=0..3`, `byTargetPic=1..5`, `pic_mode=0x02`): `72×72` (`10368` bytes = `0x2880`)
 - Numpad shared gallery (`byTargetDev=1`, `byTargetSubItem=0`, `pic_mode=0x03`, `byTargetPic=0..29`): `72×72`, selected per key via `SetDisplayKeyPic` values `1..30`
 - Conversion: top to bottom, left to right, RGB565 little endian: `((R >> 3) << 11) | ((G >> 2) << 5) | (B >> 3)`
-- Sequence (`0x1000c2a0` / `0x1000c710` / `0x1000cad0`): `SelectTarget(3 or 4)` -> `QueryPicStatus(0x22)` -> `StartPicUpdate(0x10)` (replies keep the `AA 55 <cmd>` prefix with status at `reply[3]`) -> wait for sector erase -> send 64 byte feature report chunks until all bytes sent (`AA 55 10 <status> <rx_bytes:3LE> [<csum:2LE> <commit:1>]`, accepting `0xFC` or `0xFA` with matching cumulative byte count, retrying `0xFB` busy, and aborting with `AA 55 7F` on failure) -> `SelectTarget(0)`
+- Sequence (`0x1000c2a0` / `0x1000c710` / `0x1000cad0`): `SelectTarget(3 or 4)` -> `QueryPicStatus(0x22)` -> `StartPicUpdate(0x10)` (replies keep the `AA 55 <cmd>` prefix with status at `reply[3]`) -> wait for sector erase -> send 64 byte feature report chunks until all bytes sent (`AA 55 10 <status> <rx_bytes:3LE> [<csum:2LE> <commit:1>]`, accepting `0xFC` or `0xFA` with matching cumulative byte count, retrying `0xFB` busy, see below for failures) -> `SelectTarget(0)`
+- Interrupted transfers: while a transfer is active, all feature reports count as image data and output commands get `FF AA`. The exception is output command `1D 00` (`SDKDLL` `0x1000a1c0`), which aborts the transfer. The SDK sends it on failure and retries the whole upload once
 
 ### Numpad SPI NOR flash map (verified from `tkl_v57.bin` and `numpad_v20.bin`)
 

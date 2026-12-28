@@ -49,6 +49,10 @@ from .telemetry import TelemetryCollector, TelemetrySnapshot
 
 log = logging.getLogger(__name__)
 
+# A 240x204 screensaver takes about 30 s and is retried once on failure
+UPLOAD_IPC_TIMEOUT = 120.0
+UPLOAD_COMMANDS = frozenset({"upload_display_key", "upload_dock_banner", "upload_screensaver"})
+
 
 def read_dock_settings(dev: EverestDevice) -> dict[str, Any]:
     """Read live Media Dock app configuration and clock style from hardware."""
@@ -239,6 +243,13 @@ class EverestDaemon:
         self._transport = transport
         self._device = EverestDevice(transport)
         log.info("Connected to Mountain Everest Max at %s", transport.device_path)
+        try:
+            if self._device.recover_interrupted_transfer():
+                log.warning("Aborted a picture transfer left over from an earlier process")
+        except (TransportError, TimeoutError, DeviceCommandError) as exc:
+            log.warning("Keyboard is not answering commands, try replugging it: %s", exc)
+            self._disconnect()
+            return None
         if self.config.dock.sync_clock:
             try:
                 self._device.ap_enable(True)
@@ -321,9 +332,14 @@ class EverestDaemon:
             dev = self._ensure_connected()
             if dev is None:
                 return {"ok": False, "error": "Mountain Everest Max is not connected"}
+            started = time.monotonic()
             try:
-                return self._exec_device_cmd(dev, cmd, req)
-            except (TransportError, TimeoutError, DeviceCommandError, ValueError, OSError) as exc:
+                resp = self._exec_device_cmd(dev, cmd, req)
+                if cmd in UPLOAD_COMMANDS:
+                    log.info("%s finished in %.1f s", cmd, time.monotonic() - started)
+                return resp
+            except (RuntimeError, ValueError, OSError) as exc:
+                log.warning("%s failed after %.1f s: %s", cmd, time.monotonic() - started, exc)
                 if isinstance(exc, TransportError):
                     self._disconnect()
                 return {"ok": False, "error": str(exc)}
@@ -583,7 +599,12 @@ class EverestDaemon:
 def send_ipc_request(
     req: dict[str, Any], socket_path: Path | None = None, timeout: float = 10.0
 ) -> dict[str, Any]:
-    """Send a single JSON-lines request to the running daemon."""
+    """Send a single JSON-lines request to the running daemon.
+
+    Image uploads always get at least ``UPLOAD_IPC_TIMEOUT``.
+    """
+    if req.get("cmd") in UPLOAD_COMMANDS:
+        timeout = max(timeout, UPLOAD_IPC_TIMEOUT)
     path = socket_path or runtime_socket_path()
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
         sock.settimeout(timeout)
