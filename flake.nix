@@ -50,7 +50,11 @@
           };
 
           config = lib.mkIf cfg.enable {
-            services.udev.extraRules = builtins.readFile ./packaging/99-everest-max.rules;
+            services.udev.packages = [
+              (pkgs.writeTextDir "lib/udev/rules.d/70-everest-max.rules" (
+                builtins.readFile ./packaging/70-everest-max.rules
+              ))
+            ];
 
             environment.systemPackages = [
               cfg.package

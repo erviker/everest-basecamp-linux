@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any, Callable
 
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QSpinBox,
@@ -22,7 +23,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..ai.hooks import AiActionPlan, AiMacroPlan, apply_action_plan, request_ai_plan
+from ..ai.hooks import (
+    AiActionPlan,
+    AiMacroPlan,
+    apply_action_plan,
+    plan_host_bindings,
+    request_ai_plan,
+)
 from ..config.store import AppConfig
 from .theme import make_section_header
 
@@ -348,16 +355,38 @@ class AiAssistantDialog(QDialog):
             self._on_macro_loaded(self._current_plan.macro)
         self.lbl_status.setText("loaded macro into Keys && Macros editor")
 
+    def _confirm_host_bindings(self, bindings: list[str]) -> bool:
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Allow commands and URLs?")
+        # The text comes from the AI, so never render it as markup
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setText(
+            "This plan lets keys run these commands or open these URLs:\n\n" + "\n".join(bindings)
+        )
+        box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+        box.setDefaultButton(QMessageBox.StandardButton.No)
+        return box.exec() == QMessageBox.StandardButton.Yes
+
     def _apply_plan(self) -> None:
         if self._current_plan is None:
             return
-        res = apply_action_plan(
-            self._current_plan,
-            self._config,
-            self._send,
-            self._save_cfg,
-            apply_hardware=True,
-        )
+        try:
+            bindings = plan_host_bindings(self._current_plan, self._config)
+            if bindings and not self._confirm_host_bindings(bindings):
+                self.lbl_status.setText("plan not applied")
+                return
+            res = apply_action_plan(
+                self._current_plan,
+                self._config,
+                self._send,
+                self._save_cfg,
+                apply_hardware=True,
+                allow_commands=bool(bindings),
+            )
+        except (OSError, ValueError) as exc:
+            self.lbl_status.setText(f"error: {exc}")
+            return
         if self._on_plan_applied is not None:
             self._on_plan_applied()
         if res["ok"]:

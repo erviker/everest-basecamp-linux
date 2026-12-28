@@ -46,7 +46,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "everest_patch_config",
-        "description": "Validate and apply a partial JSON config patch (profiles, display_keys, dock, game_mode, ai).",
+        "description": "Validate and apply a partial JSON config patch (profiles, display_keys, dock, game_mode). Bindings of type command or url and the ai section can only be changed by the user.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -119,7 +119,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "everest_configure_display_key",
-        "description": "Configure one Numpad OLED display key (D1..D4) badge style, icon, colors, action, and optionally upload.",
+        "description": "Configure one Numpad OLED display key (D1..D4) badge style, icon, colors, action, and optionally upload. Actions of type command or url can only be set by the user.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -191,6 +191,13 @@ def _text_result(payload: Any, is_error: bool = False) -> dict[str, Any]:
     }
 
 
+def _reload_daemon(dispatch_fn: DispatchFn) -> bool:
+    try:
+        return bool(dispatch_fn({"cmd": "reload_config"}).get("ok"))
+    except OSError:
+        return False
+
+
 def _call_tool(
     name: str,
     args: dict[str, Any],
@@ -215,12 +222,7 @@ def _call_tool(
             raise ValueError("patch argument must be an object")
         changes = apply_config_patch(cfg, patch)
         save_config(cfg, config_path)
-        reloaded = False
-        if bool(args.get("reload_daemon", True)):
-            try:
-                reloaded = bool(dispatch_fn({"cmd": "reload_config"}).get("ok"))
-            except OSError:
-                reloaded = False
+        reloaded = bool(args.get("reload_daemon", True)) and _reload_daemon(dispatch_fn)
         return _text_result({"ok": True, "changes": changes, "reloaded": reloaded})
 
     if name == "everest_list_keys":
@@ -344,6 +346,7 @@ def _call_tool(
             cfg, {"profiles": {str(prof_num): {"display_keys": {str(key_index): dk_patch}}}}
         )
         save_config(cfg, config_path)
+        reloaded = _reload_daemon(dispatch_fn)
         upload_resp: dict[str, Any] | None = None
         if bool(args.get("upload", True)):
             dk = cfg.get_profile(prof_num).display_keys.setdefault(
@@ -370,7 +373,11 @@ def _call_tool(
                 }
             )
         return _text_result(
-            {"ok": upload_resp is None or bool(upload_resp.get("ok")), "upload": upload_resp},
+            {
+                "ok": upload_resp is None or bool(upload_resp.get("ok")),
+                "reloaded": reloaded,
+                "upload": upload_resp,
+            },
             is_error=upload_resp is not None and not upload_resp.get("ok"),
         )
 

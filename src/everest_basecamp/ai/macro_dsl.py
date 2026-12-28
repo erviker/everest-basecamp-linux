@@ -56,19 +56,8 @@ _KEY_ALIASES: dict[str, tuple[str, ...]] = {
     "numenter": ("Numpad Enter",),
 }
 
-_SHIFTED_CHAR_MAP: dict[str, str] = {
-    "!": "1",
-    '"': "2",
-    "#": "3",
-    "$": "4",
-    "%": "5",
-    "&": "7",
-    "/": "7",
-    "(": "8",
-    ")": "9",
-    "=": "0",
-    "?": "+",
-}
+# Keys to hold for each position in the "chars" field of a keymap entry
+_LEVEL_MODIFIERS = (None, "Shift Left", "Alt Gr")
 
 
 def resolve_key_entry(
@@ -84,8 +73,12 @@ def resolve_key_entry(
             if int(entry["dll_id"]) == target_id:
                 return entry
         return None
+    return find_key_by_name(str(name_or_id), keymap)
 
-    raw = str(name_or_id).strip()
+
+def find_key_by_name(name: str, keymap: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Find a keymap entry by name, label or alias, never by ``dll_id``."""
+    raw = name.strip()
     if not raw:
         return None
     low = raw.lower()
@@ -159,67 +152,43 @@ def resolve_action_value(
     raise ValueError(f"Cannot resolve action target: {target!r}")
 
 
+def _keys_for_char(char: str, keymap: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return the keys to press in order to type ``char``, modifier first."""
+    for entry in keymap:
+        level = str(entry.get("chars", "")).find(char)
+        if level < 0:
+            continue
+        modifier = _LEVEL_MODIFIERS[level]
+        return [k for k in keymap if modifier and k["full_name"] == modifier] + [entry]
+    raise ValueError(f"No direct key for the character {char!r} in this layout")
+
+
+def _keys_for_token(name: str, keymap: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Resolve a macro key name, where a single character is never a ``dll_id``."""
+    entry = find_key_by_name(name, keymap) if len(name) == 1 else resolve_key_entry(name, keymap)
+    if entry is not None:
+        return [entry]
+    if len(name) == 1:
+        return _keys_for_char(name, keymap)
+    raise ValueError(f"Unknown key in macro sequence: {name!r}")
+
+
+def _tap(entries: list[dict[str, Any]], delay_ms: int) -> list[dict[str, Any]]:
+    """Press keys in order and release them in reverse."""
+    return [_make_step(entry, 1, delay_ms) for entry in entries] + [
+        _make_step(entry, 2, delay_ms) for entry in reversed(entries)
+    ]
+
+
 def text_to_macro_steps(
     text: str,
     keymap: list[dict[str, Any]],
     delay_ms: int = 20,
 ) -> list[dict[str, Any]]:
-    """Expand plain text into hardware macro step dicts with Left Shift wrapping."""
+    """Expand plain text into macro steps, raising ``ValueError`` for untypable characters."""
     steps: list[dict[str, Any]] = []
-    delay = max(1, min(10000, int(delay_ms)))
-    shift_entry = resolve_key_entry("Shift Left", keymap)
-    shift_id = int(shift_entry["dll_id"]) if shift_entry else None
-    shift_name = str(shift_entry["full_name"]) if shift_entry else "Shift Left"
-
-    for ch in text:
-        if ch == " ":
-            entry = resolve_key_entry("Space", keymap)
-            need_shift = False
-        elif ch == "\n":
-            entry = resolve_key_entry("Enter", keymap)
-            need_shift = False
-        elif ch == "\t":
-            entry = resolve_key_entry("Tab", keymap)
-            need_shift = False
-        elif ch.isalpha():
-            need_shift = ch.isupper()
-            entry = resolve_key_entry(ch.upper(), keymap) or resolve_key_entry(ch.lower(), keymap)
-        else:
-            entry = resolve_key_entry(ch, keymap)
-            need_shift = False
-            if entry is None and ch in _SHIFTED_CHAR_MAP:
-                entry = resolve_key_entry(_SHIFTED_CHAR_MAP[ch], keymap)
-                need_shift = True
-        if entry is None:
-            continue
-        dll_id = int(entry["dll_id"])
-        name = str(entry["full_name"])
-        if need_shift and shift_id is not None:
-            steps.append(
-                {
-                    "key_byte": shift_id,
-                    "key_name": shift_name,
-                    "page": 0,
-                    "action": 1,
-                    "delay_ms": delay,
-                }
-            )
-        steps.append(
-            {"key_byte": dll_id, "key_name": name, "page": 0, "action": 1, "delay_ms": delay}
-        )
-        steps.append(
-            {"key_byte": dll_id, "key_name": name, "page": 0, "action": 2, "delay_ms": delay}
-        )
-        if need_shift and shift_id is not None:
-            steps.append(
-                {
-                    "key_byte": shift_id,
-                    "key_name": shift_name,
-                    "page": 0,
-                    "action": 2,
-                    "delay_ms": delay,
-                }
-            )
+    for char in text:
+        steps.extend(_tap(_keys_for_char(char, keymap), delay_ms))
     return steps
 
 
@@ -272,36 +241,19 @@ def compile_macro_sequence(
             continue
         if low.startswith("down:") or low.startswith("up:") or low.startswith("tap:"):
             op, key_name = tok.split(":", 1)
-            entry = resolve_key_entry(key_name.strip(), keymap)
-            if entry is None:
-                raise ValueError(f"Unknown key in macro token {tok!r}")
-            op_l = op.strip().lower()
-            if op_l == "down":
-                steps.append(_make_step(entry, 1, delay))
-            elif op_l == "up":
-                steps.append(_make_step(entry, 2, delay))
-            else:
-                steps.append(_make_step(entry, 1, delay))
-                steps.append(_make_step(entry, 2, delay))
+            taps = _tap(_keys_for_token(key_name.strip(), keymap), delay)
+            wanted = {"down": (1,), "up": (2,)}.get(op.strip().lower(), (1, 2))
+            steps.extend(step for step in taps if step["action"] in wanted)
             continue
         if "+" in tok and len(tok) > 1:
-            parts = [p.strip() for p in tok.split("+") if p.strip()]
-            resolved: list[dict[str, Any]] = []
-            for p in parts:
-                entry = resolve_key_entry(p, keymap)
-                if entry is None:
-                    raise ValueError(f"Unknown key {p!r} in chord {tok!r}")
-                resolved.append(entry)
-            for entry in resolved:
-                steps.append(_make_step(entry, 1, delay))
-            for entry in reversed(resolved):
-                steps.append(_make_step(entry, 2, delay))
+            # "Ctrl++" is a chord with the plus key itself
+            names = [*tok[:-2].split("+"), "+"] if tok.endswith("++") else tok.split("+")
+            chord: list[dict[str, Any]] = []
+            for name in filter(None, map(str.strip, names)):
+                chord.extend(k for k in _keys_for_token(name, keymap) if k not in chord)
+            steps.extend(_tap(chord, delay))
             continue
-        entry = resolve_key_entry(tok, keymap)
-        if entry is None:
-            raise ValueError(f"Unknown key in macro sequence: {tok!r}")
-        steps.append(_make_step(entry, 1, delay))
-        steps.append(_make_step(entry, 2, delay))
+        steps.extend(_tap(_keys_for_token(tok, keymap), delay))
 
     return steps
 
@@ -316,6 +268,7 @@ def build_capability_schema(layout: str = "iso_no") -> dict[str, Any]:
         "safety_constraints": [
             "Firmware flashing, bootloader, sector erase/write, and SaveFlash reset commands are disabled.",
             "Only api_key_env (environment variable name) may be configured, never plaintext secrets.",
+            "Actions of type command and url and the ai section need approval from the user.",
         ],
         "lighting_effects": [e.name.lower() for e in Effect],
         "badge_styles": list(BADGE_STYLES),

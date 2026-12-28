@@ -579,7 +579,11 @@ class KeysTab(QWidget):
         raw = self.txt_quick_text.text()
         if not raw:
             return
-        added = text_to_macro_steps(raw, self._keymap, self.spn_delay.value())
+        try:
+            added = text_to_macro_steps(raw, self._keymap, self.spn_delay.value())
+        except ValueError as exc:
+            self.lbl_status.setText(f"error: {exc}")
+            return
         for dll_id, name, action, delay_ms in added:
             self._macro_steps.append(
                 {"key_byte": dll_id, "page": 0, "action": action, "delay_ms": delay_ms}

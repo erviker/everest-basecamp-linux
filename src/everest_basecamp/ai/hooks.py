@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import copy
+import ipaddress
 import json
+import logging
 import os
 import re
 import shlex
 import subprocess
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import asdict, dataclass, field
 from typing import Any, Callable
@@ -15,9 +19,10 @@ from typing import Any, Callable
 from ..config.store import (
     AiConfig,
     AppConfig,
-    DisplayKeyConfig,
     apply_config_patch,
     default_config_path,
+    new_host_bindings,
+    replace_config,
 )
 from ..data import load_functions, load_keymap
 from ..protocol.display import BADGE_ICONS, BADGE_STYLES, render_badge_image
@@ -26,10 +31,13 @@ from ..protocol.lighting import parse_hex_color
 from .macro_dsl import (
     build_capability_schema,
     compile_macro_sequence,
+    find_key_by_name,
     resolve_action_value,
     resolve_key_entry,
     text_to_macro_steps,
 )
+
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -165,6 +173,8 @@ def parse_action_plan(raw: str | dict[str, Any], layout: str = "iso_no") -> AiAc
                     continue
                 key_ref = raw_step.get("key_byte", raw_step.get("key"))
                 entry = resolve_key_entry(key_ref, keymap) if key_ref is not None else None
+                if "key_byte" not in raw_step and len(str(key_ref)) == 1:
+                    entry = find_key_by_name(str(key_ref), keymap)
                 if entry is not None:
                     kb = int(entry["dll_id"])
                     kname = str(entry["full_name"])
@@ -349,6 +359,20 @@ def invoke_command_hook(
     return proc.stdout
 
 
+def _may_send_token(url: str) -> bool:
+    """Allow secrets only over https or to this machine."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme == "https":
+        return True
+    host = parts.hostname or ""
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 def invoke_openai_hook(ai_cfg: AiConfig, payload: dict[str, Any]) -> str:
     """Call an OpenAI-compatible ``/chat/completions`` endpoint using stdlib urllib."""
     if not ai_cfg.model.strip():
@@ -375,19 +399,19 @@ def invoke_openai_hook(ai_cfg: AiConfig, payload: dict[str, Any]) -> str:
             },
         ],
     }
-    headers = {"Content-Type": "application/json"}
-    env_name = ai_cfg.api_key_env.strip()
-    if env_name:
-        token = os.environ.get(env_name, "").strip()
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
-
     req = urllib.request.Request(
         url,
         data=json.dumps(body).encode("utf-8"),
-        headers=headers,
+        headers={"Content-Type": "application/json"},
         method="POST",
     )
+    env_name = ai_cfg.api_key_env.strip()
+    token = os.environ.get(env_name, "").strip() if env_name else ""
+    if token and _may_send_token(url):
+        # Unredirected, so a redirect cannot carry the token to another host
+        req.add_unredirected_header("Authorization", f"Bearer {token}")
+    elif token:
+        log.warning("AI endpoint is neither https nor loopback, sending no API key")
     try:
         with urllib.request.urlopen(req, timeout=max(1.0, float(ai_cfg.timeout_sec))) as resp:
             raw_resp = json.loads(resp.read().decode("utf-8"))
@@ -423,43 +447,57 @@ def request_ai_plan(prompt: str, config: AppConfig, task: str = "auto") -> AiAct
     return parse_action_plan(raw_out, layout=config.layout)
 
 
+def _draft_plan_config(plan: AiActionPlan, config: AppConfig) -> tuple[AppConfig, list[str]]:
+    """Apply the config part of a plan to a copy and return it with the change list."""
+    if "ai" in plan.config_patch:
+        raise ValueError("An AI plan cannot change the ai section")
+    draft = copy.deepcopy(config)
+    changes = apply_config_patch(draft, plan.config_patch, trusted=True)
+    for dk_plan in plan.display_keys:
+        prof_num = dk_plan.profile or draft.active_profile
+        fields = {
+            key: value
+            for key, value in asdict(dk_plan).items()
+            if key not in ("key_index", "profile", "upload") and value is not None
+        }
+        key_patch = {"display_keys": {str(dk_plan.key_index): fields}}
+        apply_config_patch(draft, {"profiles": {str(prof_num): key_patch}}, trusted=True)
+        changes.append(f"updated D{dk_plan.key_index} (profile {prof_num})")
+    return draft, changes
+
+
+def plan_host_bindings(plan: AiActionPlan, config: AppConfig) -> list[str]:
+    """List the command and url bindings the plan would add or change."""
+    draft, _changes = _draft_plan_config(plan, config)
+    return new_host_bindings(config, draft)
+
+
 def apply_action_plan(
     plan: AiActionPlan,
     config: AppConfig,
     send_request: Callable[[dict[str, Any]], dict[str, Any]],
     save_cfg: Callable[[], Any],
     apply_hardware: bool = True,
+    allow_commands: bool = False,
 ) -> dict[str, Any]:
-    """Safely apply a validated ``AiActionPlan`` to config and optionally hardware."""
-    applied: list[str] = []
-    errors: list[str] = []
+    """Safely apply a validated ``AiActionPlan`` to config and optionally hardware.
 
-    if plan.config_patch:
-        changes = apply_config_patch(config, plan.config_patch)
-        applied.extend(changes)
+    Set ``allow_commands`` only after a human accepted the bindings listed by
+    ``plan_host_bindings``. A rejected plan leaves ``config`` unchanged.
+    """
+    errors: list[str] = []
+    draft, applied = _draft_plan_config(plan, config)
+    blocked = [] if allow_commands else new_host_bindings(config, draft)
+    if blocked:
+        raise ValueError(
+            "Command and URL bindings need user approval (CLI: --allow-commands): "
+            + "; ".join(blocked)
+        )
+    replace_config(config, draft)
 
     for dk_plan in plan.display_keys:
         prof_num = dk_plan.profile or config.active_profile
-        prof = config.get_profile(prof_num)
-        dk = prof.display_keys.setdefault(str(dk_plan.key_index), DisplayKeyConfig())
-        if dk_plan.text is not None:
-            dk.text = dk_plan.text
-        if dk_plan.badge_style is not None:
-            dk.badge_style = dk_plan.badge_style
-        if dk_plan.icon is not None:
-            dk.icon = dk_plan.icon
-        if dk_plan.bg_color is not None:
-            dk.bg_color = dk_plan.bg_color
-        if dk_plan.fg_color is not None:
-            dk.fg_color = dk_plan.fg_color
-        if dk_plan.accent_color is not None:
-            dk.accent_color = dk_plan.accent_color
-        if dk_plan.action_type is not None:
-            dk.action_type = dk_plan.action_type
-        if dk_plan.action_value is not None:
-            dk.action_value = dk_plan.action_value
-        applied.append(f"updated D{dk_plan.key_index} (profile {prof_num})")
-
+        dk = config.get_profile(prof_num).display_keys[str(dk_plan.key_index)]
         if apply_hardware and dk_plan.upload:
             img = render_badge_image(
                 dk.text or f"D{dk_plan.key_index}",

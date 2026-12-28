@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sys
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -276,7 +277,11 @@ class MainWindow(QMainWindow):
         self._timer.start()
 
     def _save_cfg(self) -> None:
+        before = asdict(self.config)
         save_config(self.config)
+        if asdict(self.config) != before:
+            # Another process changed the config, so stale widgets must not write it back
+            self._show_config()
 
     def _send_request(self, req: dict[str, Any]) -> dict[str, Any]:
         try:
@@ -385,6 +390,10 @@ class MainWindow(QMainWindow):
         self.keys_tab.load_macro_plan(plan)
 
     def _on_ai_plan_applied(self) -> None:
+        self._show_config()
+        self.statusBar().showMessage("AI plan applied", 4000)
+
+    def _show_config(self) -> None:
         prof = self.config.active_profile
         self.lighting_tab.on_profile_changed(prof)
         self.display_keys_tab.on_profile_changed(prof)
@@ -399,7 +408,6 @@ class MainWindow(QMainWindow):
         self.btn_game_mode.setChecked(self.config.game_mode)
         self.btn_game_mode.blockSignals(False)
         self.dashboard_tab.set_game_mode_ui(self.config.game_mode)
-        self.statusBar().showMessage("AI plan applied", 4000)
 
     def closeEvent(self, event: Any) -> None:  # noqa: N802
         self._timer.stop()

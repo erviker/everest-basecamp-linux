@@ -373,6 +373,11 @@ class EverestDaemon:
             return self._plugins.handle(req)
 
         with self._dev_lock:
+            if cmd == "reload_config":
+                self.config = load_config()
+                self._collector.net_max_mbps = max(1.0, self.config.dock.net_max_mbps)
+                self._plugins.request_sync()
+                return {"ok": True}
             dev = self._ensure_connected()
             if dev is None:
                 return {"ok": False, "error": "Mountain Everest Max is not connected"}
@@ -554,11 +559,6 @@ class EverestDaemon:
         if cmd == "upload_screensaver":
             payload = load_image_rgb565_le(str(req["image_path"]), DOCK_SCREENSAVER_SIZE)
             dev.upload_dock_screensaver(payload)
-            return {"ok": True}
-        if cmd == "reload_config":
-            self.config = load_config()
-            self._collector.net_max_mbps = max(1.0, self.config.dock.net_max_mbps)
-            self._plugins.request_sync()
             return {"ok": True}
         return {"ok": False, "error": f"Unknown command: {cmd}"}
 

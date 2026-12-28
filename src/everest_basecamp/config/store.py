@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+import copy
+import fcntl
+import hashlib
 import json
+import logging
 import os
-from dataclasses import asdict, dataclass, field, replace
+import tempfile
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
 from ..protocol.constants import DOCK_BUTTON_NAMES, DOCK_MENU_APP_NAMES
+
+log = logging.getLogger(__name__)
 
 
 def default_config_path() -> Path:
@@ -148,6 +155,10 @@ class AppConfig:
         default_factory=lambda: {str(i): ProfileConfig(name=f"Profile {i}") for i in range(1, 6)}
     )
 
+    def __post_init__(self) -> None:
+        # What this process last saw on disk, or None for a config that was never loaded
+        self._baseline: dict[str, Any] | None = None
+
     def get_profile(self, index: int) -> ProfileConfig:
         key = str(max(1, min(5, index)))
         if key not in self.profiles:
@@ -179,13 +190,51 @@ def _dict_to_plugins(raw: Any) -> PluginsConfig:
 def load_config(path: Path | None = None) -> AppConfig:
     """Load configuration from disk, returning defaults if missing or invalid."""
     cfg_path = path or default_config_path()
-    if not cfg_path.exists():
-        return AppConfig()
     try:
-        raw = json.loads(cfg_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return AppConfig()
+        raw = _read_valid_json(cfg_path)
+    except OSError as exc:
+        log.warning("Cannot read %s, using defaults: %s", cfg_path, exc)
+        raw = None
+    cfg = _parse_config(raw or {})
+    cfg._baseline = asdict(cfg)
+    return cfg
 
+
+def _read_valid_json(cfg_path: Path) -> dict[str, Any] | None:
+    """Return the raw config, or None if it is missing or invalid. Invalid files are copied."""
+    try:
+        data = cfg_path.read_bytes()
+    except FileNotFoundError:
+        return None
+    try:
+        raw: dict[str, Any] = json.loads(data)
+        _check_types(raw, asdict(AppConfig()), "config")
+        _parse_config(raw)
+    except (AttributeError, OverflowError, RecursionError, TypeError, ValueError) as exc:
+        # Named by content, so loading the same bad file again adds no more copies
+        digest = hashlib.sha256(data).hexdigest()[:8]
+        kept = cfg_path.with_name(f"{cfg_path.name}.invalid-{digest}")
+        if not kept.exists():
+            kept.write_bytes(data)
+        log.warning("%s is invalid (%s), kept a copy as %s", cfg_path, exc, kept.name)
+        return None
+    return raw
+
+
+def _check_types(value: Any, default: Any, where: str) -> None:
+    """Raise ``TypeError`` for values that would be misread instead of failing to parse."""
+    if isinstance(default, dict):
+        if not isinstance(value, dict):
+            raise TypeError(f"{where} must be an object")
+        for key in default.keys() & value.keys():
+            _check_types(value[key], default[key], f"{where}.{key}")
+    if isinstance(default, bool) and not isinstance(value, int):
+        raise TypeError(f"{where} must be true or false")
+    if isinstance(default, str) and (value is None or isinstance(value, (dict, list))):
+        raise TypeError(f"{where} must be text")
+
+
+def _parse_config(raw: dict[str, Any]) -> AppConfig:
     dock_raw = raw.get("dock", {})
     menus = default_dock_menus()
     raw_menus = dock_raw.get("menus", {})
@@ -273,6 +322,8 @@ def load_config(path: Path | None = None) -> AppConfig:
 
 
 _VALID_ACTION_TYPES = {"none", "command", "media", "volume", "profile", "lock", "url"}
+_HOST_ACTION_TYPES = {"command", "url"}
+_PATCHABLE_KEYS = {"layout", "active_profile", "game_mode", "dock", "ai", "profiles"}
 _VALID_LAYOUTS = {"iso_no", "ansi"}
 _VALID_COLOR_MODES = {"single", "dual", "rainbow"}
 _VALID_DOCK_KEYS = {
@@ -325,20 +376,68 @@ def _require_int_range(value: Any, lo: int, hi: int, field_name: str) -> int:
     return iv
 
 
-def apply_config_patch(cfg: AppConfig, patch: dict[str, Any]) -> list[str]:
+def _host_bindings(cfg: AppConfig) -> dict[str, tuple[str, str]]:
+    """Return every binding that runs a command or opens a URL, keyed by where it sits."""
+    found: dict[str, tuple[str, str]] = {}
+    for pk, prof in cfg.profiles.items():
+        bindings: dict[str, DisplayKeyConfig | DockActionConfig] = {
+            **{f"D{k}": dk for k, dk in prof.display_keys.items()},
+            **{f"dock {k}": action for k, action in prof.dock_custom_actions.items()},
+        }
+        for name, binding in bindings.items():
+            kind = binding.action_type.strip().lower()
+            if kind in _HOST_ACTION_TYPES:
+                found[f"profile {pk} {name}"] = (kind, binding.action_value)
+    return found
+
+
+def new_host_bindings(before: AppConfig, after: AppConfig) -> list[str]:
+    """Describe command and url bindings in ``after`` that ``before`` does not have."""
+    known = _host_bindings(before)
+    return [
+        f"{place}: {kind} {json.dumps(value, ensure_ascii=False)}"
+        for place, (kind, value) in _host_bindings(after).items()
+        if known.get(place) != (kind, value)
+    ]
+
+
+def replace_config(target: AppConfig, source: AppConfig) -> None:
+    """Take over the contents of ``source`` while keeping the shared ``target`` object."""
+    target.__dict__.update(source.__dict__)
+
+
+def apply_config_patch(cfg: AppConfig, patch: dict[str, Any], trusted: bool = False) -> list[str]:
     """Validate and deep-merge a partial configuration patch into ``cfg``.
 
     Returns a list of human-readable change descriptions. Raises ``ValueError``
-    on unknown keys or invalid field values without silently corrupting state.
+    on unknown keys or invalid field values and leaves ``cfg`` unchanged.
+
+    Pass ``trusted`` only for patches typed by a human. Other patches cannot touch
+    the ``ai`` section or add or change a binding that runs a command or opens a URL.
     """
     if not isinstance(patch, dict):
         raise ValueError("Config patch must be a JSON object")
 
-    changes: list[str] = []
-    allowed_top = {"layout", "active_profile", "game_mode", "dock", "ai", "profiles"}
     for key in patch:
-        if key not in allowed_top:
+        if key not in _PATCHABLE_KEYS:
             raise ValueError(f"Unknown top-level config key: {key!r}")
+    if not trusted and "ai" in patch:
+        raise ValueError("The ai section can only be changed by the user")
+
+    draft = copy.deepcopy(cfg)
+    try:
+        changes = _merge_patch(draft, patch)
+    except (OverflowError, TypeError) as exc:
+        raise ValueError(f"Invalid value in config patch: {exc}") from exc
+    blocked = [] if trusted else new_host_bindings(cfg, draft)
+    if blocked:
+        raise ValueError("Command and URL bindings need user approval: " + "; ".join(blocked))
+    replace_config(cfg, draft)
+    return changes
+
+
+def _merge_patch(cfg: AppConfig, patch: dict[str, Any]) -> list[str]:
+    changes: list[str] = []
 
     if "layout" in patch:
         layout = str(patch["layout"]).strip().lower()
@@ -506,30 +605,70 @@ def apply_config_patch(cfg: AppConfig, patch: dict[str, Any]) -> list[str]:
     return changes
 
 
-def save_config(cfg: AppConfig, path: Path | None = None) -> Path:
-    """Persist configuration atomically to disk.
+_ACTION_FIELDS = {"action_type", "action_value"}
 
-    An existing file keeps its own ``plugins`` section, so a program holding an older
-    config cannot switch plugins on or off.
+
+def _merge_changes(
+    old: dict[str, Any], new: dict[str, Any], target: dict[str, Any]
+) -> dict[str, Any]:
+    """Return ``target`` with everything that differs between ``old`` and ``new`` applied."""
+    missing = object()
+    keys = list({**old, **new})
+    changed = {key for key in keys if old.get(key, missing) != new.get(key, missing)}
+    if changed & _ACTION_FIELDS:
+        # Never pair the type from one writer with the value from another
+        changed |= _ACTION_FIELDS
+    result = dict(target)
+    for key in keys:
+        if key not in changed:
+            continue
+        if key not in new:
+            result.pop(key, None)
+        elif isinstance(new[key], dict) and isinstance(result.get(key), dict):
+            result[key] = _merge_changes(old.get(key, {}), new[key], result[key])
+        else:
+            result[key] = new[key]
+    return result
+
+
+def _write_atomic(path: Path, text: str) -> None:
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.", suffix=".tmp")
+    try:
+        with open(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+
+
+def save_config(cfg: AppConfig, path: Path | None = None) -> Path:
+    """Write what changed in ``cfg`` since it was loaded or last saved.
+
+    Changes other processes made in the meantime are kept on disk and copied into ``cfg``.
     """
     cfg_path = path or default_config_path()
-    if cfg_path.exists():
-        cfg = replace(cfg, plugins=load_config(cfg_path).plugins)
-    return _write_config(cfg, cfg_path)
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(cfg_path.with_name(f"{cfg_path.name}.lock"), "a", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        mine = asdict(cfg)
+        merged = mine
+        raw = _read_valid_json(cfg_path)
+        if raw is not None:
+            # Fill in defaults but keep keys this version does not know
+            disk = _merge_changes({}, asdict(_parse_config(raw)), raw)
+            known = cfg._baseline
+            merged = {**disk, **mine} if known is None else _merge_changes(known, mine, disk)
+        _write_atomic(cfg_path, json.dumps(merged, indent=2, ensure_ascii=False))
+        # Another thread may have edited cfg since it was read above
+        replace_config(cfg, _parse_config(_merge_changes(mine, merged, asdict(cfg))))
+        cfg._baseline = asdict(_parse_config(merged))
+    return cfg_path
 
 
 def set_plugin_enabled(name: str, enabled: bool, path: Path | None = None) -> None:
     """Switch one plugin on or off on disk."""
-    cfg_path = path or default_config_path()
-    cfg = load_config(cfg_path)
+    cfg = load_config(path)
     names = [n for n in cfg.plugins.enabled if n != name]
     cfg.plugins.enabled = [*names, name] if enabled else names
-    _write_config(cfg, cfg_path)
-
-
-def _write_config(cfg: AppConfig, cfg_path: Path) -> Path:
-    cfg_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = cfg_path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(asdict(cfg), indent=2, ensure_ascii=False), encoding="utf-8")
-    tmp.replace(cfg_path)
-    return cfg_path
+    save_config(cfg, path)

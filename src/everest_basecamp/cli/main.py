@@ -46,6 +46,8 @@ def _dispatch(req: dict[str, Any], direct: bool) -> dict[str, Any]:
         except TimeoutError as exc:
             # The daemon may still be using the keyboard, so never open it a second time
             raise TimeoutError("Daemon did not answer in time, check its log") from exc
+    if req["cmd"] == "reload_config":
+        return {"ok": False, "error": "The daemon is not running"}
     # Direct fallback opens hidraw directly (only when the daemon is not running)
     transport = HidrawTransport()
     with transport:
@@ -279,6 +281,11 @@ def build_parser(enabled_plugins: Sequence[str] = ()) -> argparse.ArgumentParser
     p_ai_apply.add_argument(
         "--config-only", action="store_true", help="Save config changes without hardware IPC"
     )
+    p_ai_apply.add_argument(
+        "--allow-commands",
+        action="store_true",
+        help="Let the plan bind keys to commands and URLs (refused by default)",
+    )
 
     sub.add_parser("mcp", help="Run built-in stdio JSON-RPC 2.0 MCP server for AI agents")
 
@@ -366,7 +373,7 @@ def main(argv: list[str] | None = None) -> int:
             cfg = load_config(cfg_path)
             try:
                 patch_obj = json.loads(args.patch_json)
-                changes = apply_config_patch(cfg, patch_obj)
+                changes = apply_config_patch(cfg, patch_obj, trusted=True)
             except (json.JSONDecodeError, ValueError) as exc:
                 print(f"Error: {exc}", file=sys.stderr)
                 return 1
@@ -430,6 +437,7 @@ def main(argv: list[str] | None = None) -> int:
                 lambda r: _dispatch(r, direct=bool(args.direct)),
                 lambda: save_config(cfg),
                 apply_hardware=not bool(args.config_only),
+                allow_commands=bool(args.allow_commands),
             )
         except Exception as exc:
             print(f"Error: {exc}", file=sys.stderr)

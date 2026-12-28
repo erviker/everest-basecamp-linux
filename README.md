@@ -24,10 +24,12 @@ Firmware update, bootloader, sector erase, sector write, and factory flash reset
 ### udev Rules (required for non-root access)
 
 ```bash
-sudo cp packaging/99-everest-max.rules /etc/udev/rules.d/
+sudo rm -f /etc/udev/rules.d/99-everest-max.rules
+sudo cp packaging/70-everest-max.rules /etc/udev/rules.d/
 sudo udevadm control --reload-rules
-sudo udevadm trigger
 ```
+
+Replug the keyboard afterwards. The rule gives the user logged in at the machine access to the vendor interface only. The interfaces that carry keystrokes stay readable by root only. An older `99-everest-max.rules` let every member of `users` read them, so remove it.
 
 ### Nix Flake / NixOS
 
@@ -85,6 +87,8 @@ Add the built in stdio MCP server to any MCP compatible client:
   }
 }
 ```
+
+MCP clients can never bind a key to a command or URL, change an existing one, or edit the `ai` section. AI plans need your approval for command and URL bindings: a confirmation dialog in the GUI, or `everest-basecamp ai apply --allow-commands` in the CLI. A plan can never edit the `ai` section. The API key is only sent over https or to this machine.
 
 ### Plugins
 
