@@ -9,7 +9,7 @@ import sys
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 from ..ai.hooks import apply_action_plan, request_ai_plan
 from ..ai.macro_dsl import (
@@ -28,6 +28,7 @@ from ..daemon.service import (
     upload_dock_banner_request,
 )
 from ..data import load_functions, load_keymap
+from ..plugins.cli import add_plugin_commands, run_plugin_command
 from ..protocol.constants import DISPLAY_KEY_SIZE, DOCK_MENU_APP_NAMES, DOCK_SCREENSAVER_SIZE
 from ..protocol.device import EverestDevice
 from ..protocol.display import load_image_rgb565_le
@@ -169,7 +170,7 @@ def _dispatch(req: dict[str, Any], direct: bool) -> dict[str, Any]:
         return {"ok": False, "error": f"Unsupported direct command: {cmd}"}
 
 
-def build_parser() -> argparse.ArgumentParser:
+def build_parser(enabled_plugins: Sequence[str] = ()) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="everest-basecamp", description="Mountain Everest Max Linux control suite"
     )
@@ -329,11 +330,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_gui = sub.add_parser("gui", help="Launch Qt 6 desktop application")
     p_gui.add_argument("--smoke-test", action="store_true", help="Instantiate window and exit 0")
+
+    add_plugin_commands(sub, enabled_plugins)
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = build_parser()
+    parser = build_parser(load_config().plugins.enabled)
     args = parser.parse_args(argv)
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
@@ -343,6 +346,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.subcommand == "daemon":
         EverestDaemon().serve_forever()
         return 0
+    if hasattr(args, "plugin_request"):
+        return run_plugin_command(args)
     if args.subcommand == "mcp":
         return serve_mcp_stdio()
     if args.subcommand == "gui":

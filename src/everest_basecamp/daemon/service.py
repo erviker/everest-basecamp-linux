@@ -13,9 +13,16 @@ from collections import deque
 from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
-from ..config.store import AppConfig, load_config, runtime_socket_path, save_config
+from ..config.store import (
+    AppConfig,
+    default_config_path,
+    load_config,
+    runtime_socket_path,
+    save_config,
+)
+from ..plugins.host import PluginHost
 from ..protocol.constants import (
     DISPLAY_KEY_SIZE,
     DOCK_BANNER_SIZE,
@@ -41,10 +48,13 @@ from ..protocol.display import image_to_rgb565_le, load_image_rgb565_le, render_
 from ..protocol.dock import decode_dock_menu_index
 from ..protocol.events import EventParser
 from ..protocol.keys import MacroStep
-from ..protocol.lighting import Effect, LightingSpec, parse_hex_color
+from ..protocol.lighting import parse_hex_color
 from ..transport.base import TransportError
 from ..transport.hidraw import HidrawTransport
 from .actions import ActionBinding, dispatch_action, send_desktop_notification
+from .lighting import LIGHTING_COMMANDS
+from .overlay import KeyAction, Overlay
+from .state_files import state_dir
 from .telemetry import TelemetryCollector, TelemetrySnapshot
 
 log = logging.getLogger(__name__)
@@ -52,6 +62,8 @@ log = logging.getLogger(__name__)
 # A 240x204 screensaver takes about 30 s and is retried once on failure
 UPLOAD_IPC_TIMEOUT = 120.0
 UPLOAD_COMMANDS = frozenset({"upload_display_key", "upload_dock_banner", "upload_screensaver"})
+# Effect or brightness changed with keys on the keyboard
+LIGHTING_EVENTS = frozenset({"change_effect", "brightness_up", "brightness_down", "reset_default"})
 
 
 def read_dock_settings(dev: EverestDevice) -> dict[str, Any]:
@@ -164,6 +176,23 @@ class EverestDaemon:
         self._apm_lock = threading.Lock()
         self._apm_times: deque[float] = deque()
         self._server_sock: socket.socket | None = None
+        self._overlay = Overlay(
+            self._run_on_device, lambda: self.config.active_profile, state_dir()
+        )
+        self._plugins = PluginHost(
+            self._overlay, lambda: load_config().plugins.enabled, default_config_path().parent
+        )
+
+    def _run_on_device(self, call: Callable[[EverestDevice], None]) -> None:
+        with self._dev_lock:
+            dev = self._ensure_connected()
+            if dev is None:
+                raise TransportError("Mountain Everest Max is not connected")
+            try:
+                call(dev)
+            except TransportError:
+                self._disconnect()
+                raise
 
     def _record_key_presses(self, count: int) -> None:
         if count <= 0:
@@ -190,6 +219,10 @@ class EverestDaemon:
             daemon=True,
         ).start()
 
+    def _dismiss_async(self, action: KeyAction) -> None:
+        request = {"plugin": action.plugin, "action": "dismiss", "name": action.action_value}
+        threading.Thread(target=self._plugins.handle, args=(request,), daemon=True).start()
+
     def _on_raw_event(self, packet: bytes) -> None:
         try:
             ev, edges = self._event_parser.parse(packet)
@@ -203,14 +236,22 @@ class EverestDaemon:
         for edge in edges:
             if not edge.pressed:
                 continue
-            dk_cfg = prof.display_keys.get(str(edge.key_index))
-            if dk_cfg is not None:
-                self._dispatch_async(dk_cfg)
+            normal = prof.display_keys.get(str(edge.key_index))
+            action = self._overlay.action_for(edge.key_index, normal)
+            if isinstance(action, KeyAction) and action.action_type == "dismiss":
+                self._dismiss_async(action)
+            elif action is not None:
+                self._dispatch_async(action)
 
         if ev.profile_switched is not None and ev.profile_switched != self.config.active_profile:
             self.config.active_profile = ev.profile_switched
+            self._overlay.profile_changed()
             save_config(self.config)
             log.info("Hardware switched active profile to %d", ev.profile_switched)
+        elif ev.profile_switched is not None:
+            self._overlay.profile_reloaded()
+        if LIGHTING_EVENTS.intersection(ev.special_events):
+            self._overlay.lighting_changed_on_keyboard()
 
         if "timer_end" in ev.special_events and self.config.dock.notify_timer_end:
             threading.Thread(
@@ -239,6 +280,7 @@ class EverestDaemon:
         except TransportError as exc:
             log.debug("Everest Max unavailable: %s", exc)
             return None
+        self._overlay.keyboard_connected()
         transport.set_event_callback(self._on_raw_event)
         self._transport = transport
         self._device = EverestDevice(transport)
@@ -327,6 +369,8 @@ class EverestDaemon:
         if cmd == "save_config":
             save_config(self.config)
             return {"ok": True}
+        if cmd == "plugin":
+            return self._plugins.handle(req)
 
         with self._dev_lock:
             dev = self._ensure_connected()
@@ -390,6 +434,7 @@ class EverestDaemon:
             slots = list(dev.get_display_key_pic_slots())
             return {"ok": True, "slots": slots}
         if cmd == "set_display_key_slots":
+            self._overlay.require_idle()
             raw_slots = req["slots"]
             if not isinstance(raw_slots, list) or len(raw_slots) != 4:
                 raise ValueError("slots must be a list of 4 integers (0..30)")
@@ -401,38 +446,13 @@ class EverestDaemon:
         if cmd == "set_profile":
             profile = int(req["profile"])
             slot = int(req.get("slot", 0))
+            self._overlay.profile_changed(slot)
             dev.switch_profile(profile, slot)
             self.config.active_profile = profile
             save_config(self.config)
             return {"ok": True, "profile": profile}
-        if cmd == "apply_lighting":
-            spec = LightingSpec(
-                effect=Effect.from_name(str(req["effect"])),
-                brightness=int(req.get("brightness", 80)),
-                speed=int(req.get("speed", 50)),
-                color_mode=str(req.get("color_mode", "single")),
-                color1=parse_hex_color(str(req.get("color1", "#00aaff"))),
-                color2=parse_hex_color(str(req.get("color2", "#ff4000"))),
-                direction=str(req.get("direction", "right")),
-            )
-            raw_profile = req.get("profile")
-            save_flash = bool(req.get("save_flash", False))
-            dev.apply_lighting(
-                spec,
-                profile=int(raw_profile) if raw_profile else None,
-                save_flash=save_flash,
-            )
-            return {"ok": True}
-        if cmd == "apply_custom":
-            raw_colors = req.get("colors", {})
-            parsed = {int(k): parse_hex_color(str(v)) for k, v in raw_colors.items()}
-            dev.apply_custom_colors(
-                parsed,
-                brightness=int(req.get("brightness", 100)),
-                profile=int(req["profile"]) if req.get("profile") else None,
-                save_flash=bool(req.get("save_flash", False)),
-            )
-            return {"ok": True}
+        if cmd in LIGHTING_COMMANDS:
+            return self._overlay.handle_lighting(dev, {**req, "cmd": cmd})
         if cmd == "remap_key":
             dev.remap_key(int(req["src_dll_id"]), int(req["value"]))
             return {"ok": True}
@@ -520,6 +540,8 @@ class EverestDaemon:
             dev.upload_display_key_image(key_index, payload, profile=profile)
             # Allow Numpad flash commit to settle before querying/updating slots or next upload
             time.sleep(0.35)
+            if self._overlay.profile_image_uploaded(key_index):
+                return {"ok": True}
             try:
                 slots = list(dev.get_display_key_pic_slots())
                 if len(slots) == 4 and slots[key_index - 1] != 0:
@@ -536,6 +558,7 @@ class EverestDaemon:
         if cmd == "reload_config":
             self.config = load_config()
             self._collector.net_max_mbps = max(1.0, self.config.dock.net_max_mbps)
+            self._plugins.request_sync()
             return {"ok": True}
         return {"ok": False, "error": f"Unknown command: {cmd}"}
 
@@ -570,6 +593,8 @@ class EverestDaemon:
 
         t = threading.Thread(target=self._telemetry_loop, daemon=True)
         t.start()
+        self._overlay.start()
+        self._plugins.start()
 
         server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         server.bind(str(self.socket_path))
@@ -592,6 +617,8 @@ class EverestDaemon:
             server.close()
             if self.socket_path.exists():
                 self.socket_path.unlink()
+            self._plugins.stop()
+            self._overlay.stop()
             self._disconnect()
             t.join(timeout=1.5)
 

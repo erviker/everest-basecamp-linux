@@ -380,13 +380,11 @@ class Overlay:
         key = self._first_missing([request.keys[k] for k in sorted(request.keys)])
         if key is None:
             return False
-        wanted = {self._cache.slot_of(k.digest) for k in request.keys.values()}
 
         def run(dev: EverestDevice) -> None:
             if not self._is_current(epoch):
                 return
-            protected = self._slots_in_use(dev) | {s for s in wanted if s is not None}
-            slot = self._cache.claim_slot(protected)
+            slot = self._cache.claim_slot(self._slots_in_use(dev))
             if slot is None:
                 raise RuntimeError("no gallery slot can be replaced")
             self._store(dev, slot, key)
