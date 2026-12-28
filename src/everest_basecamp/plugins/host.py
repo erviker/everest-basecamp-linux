@@ -21,7 +21,7 @@ log = logging.getLogger(__name__)
 ENTRY_POINT_GROUP = "everest_basecamp.plugins"
 TICK_SEC = 1.0
 # Registered here so they also work from a source checkout without package metadata
-BUILTIN_PLUGINS: dict[str, str] = {}
+BUILTIN_PLUGINS = {"alerts": "everest_basecamp.plugins.alerts:AlertsPlugin"}
 _SAFE_NAME = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}")
 
 PluginLoader = Callable[[], type[Plugin]]
@@ -29,7 +29,7 @@ PluginLoader = Callable[[], type[Plugin]]
 
 def _builtin_loader(target: str) -> PluginLoader:
     module, _, attribute = target.partition(":")
-    return lambda: getattr(import_module(module, __package__), attribute)
+    return lambda: getattr(import_module(module), attribute)
 
 
 def available_plugins() -> dict[str, PluginLoader]:

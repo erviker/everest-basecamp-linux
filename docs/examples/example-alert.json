@@ -1,0 +1,19 @@
+{
+  "name": "example-alert",
+  "color": "#ffc800",
+  "priority": 10,
+  "ttl_sec": 120,
+  "keys": {
+    "1": {
+      "text": "OPEN",
+      "icon": "web",
+      "action_type": "url",
+      "action_value": "https://example.com/"
+    },
+    "4": {
+      "text": "DISMISS",
+      "badge_style": "minimal",
+      "action_type": "dismiss"
+    }
+  }
+}

@@ -86,6 +86,55 @@ Add the built in stdio MCP server to any MCP compatible client:
 }
 ```
 
+### Plugins
+
+Plugins are optional and none is enabled from the start. The keyboard features above work the same without them.
+
+```bash
+everest-basecamp plugin list
+everest-basecamp plugin enable alerts
+everest-basecamp plugin disable alerts
+```
+
+Enabling takes effect at once if the daemon is running. Other Python packages can add plugins through the entry point group `everest_basecamp.plugins`, pointing at a subclass of `everest_basecamp.plugins.Plugin`. A plugin runs with your user rights, so only install ones you trust. MCP and AI config patches cannot enable plugins.
+
+### Alerts
+
+The `alerts` plugin turns the whole keyboard one colour and gives D1 to D4 other pictures and actions until the alert ends. Each alert is a file in `~/.config/everest-basecamp/alerts/`. Start with [docs/examples/example-alert.json](docs/examples/example-alert.json):
+
+```bash
+mkdir -p ~/.config/everest-basecamp/alerts
+cp docs/examples/example-alert.json ~/.config/everest-basecamp/alerts/
+everest-basecamp alert list
+everest-basecamp alert raise example-alert
+everest-basecamp alert clear example-alert
+```
+
+| Field | Meaning |
+| :--- | :--- |
+| `name` | Same as the file name without `.json` |
+| `color` | Keyboard colour as `#RRGGBB` |
+| `priority` | Whole number, the highest shows first, then the newest (default `0`) |
+| `ttl_sec` | Seconds until the alert ends by itself (optional) |
+| `keys` | `"1"` to `"4"` with the badge fields of a display key or `image_path`, plus `action_type` and `action_value` |
+
+Action types are those of normal display keys (`command`, `url`, `media`, `volume`, `profile`, `lock`, `none`) and `dismiss`, which ends the alert. Keys the alert leaves out keep their normal picture and action. A key does nothing for 0.7 seconds after its picture changes, so a press meant for the old picture cannot trigger the new action.
+
+Raising an active alert again renews its time limit. `alert clear` without a name ends all of them. Lighting changes made while an alert shows are applied when it ends.
+
+Icons are stored in the 30 shared gallery slots of the keyboard and replace pictures other software put there, except those on your normal keys. A new icon takes 5 to 7 seconds to upload, so alert icons are uploaded ahead of time as long as there are free slots. Run `everest-basecamp alert preload` after changing alert files, and add `--forget` if a key ever shows the wrong picture, for example after using another keyboard.
+
+If the daemon does not know the current lighting, it has to reload the profile when an alert ends, which writes to the flash memory of the keyboard. Setting the lighting once from the app or CLI avoids that.
+
+Any script can raise an alert, either with the command above or with one line of JSON on the daemon socket:
+
+```bash
+echo '{"cmd": "plugin", "plugin": "alerts", "action": "raise", "name": "example-alert"}' \
+  | socat - UNIX-CONNECT:"$XDG_RUNTIME_DIR/everest-basecamp.sock"
+```
+
+## Direct Mode
+
 Pass `--direct` to bypass the background daemon socket and open the `hidraw` device directly (when the daemon is stopped).
 
 ## Related Project
