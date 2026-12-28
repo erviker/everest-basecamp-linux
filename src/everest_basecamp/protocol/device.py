@@ -297,7 +297,12 @@ class EverestDevice:
         return True
 
     def _upload_picture(
-        self, payload: bytes, target_dev: int, pic_slot: int, sub_item: int
+        self,
+        payload: bytes,
+        target_dev: int,
+        pic_slot: int,
+        sub_item: int,
+        gallery: bool = False,
     ) -> None:
         """Upload a picture, aborting and retrying once on failure like SDKDLL 0x1000cfc0."""
         for attempt in (1, 2):
@@ -311,6 +316,7 @@ class EverestDevice:
                     sub_item=sub_item,
                     sleep_fn=time.sleep,
                     abort=self.abort_picture_transfer,
+                    gallery=gallery,
                 )
                 return
             except TransportError:
@@ -337,6 +343,19 @@ class EverestDevice:
             target_dev=1,
             pic_slot=profile,
             sub_item=key_index - 1,
+        )
+
+    def upload_gallery_image(self, index: int, rgb565_payload: bytes) -> None:
+        """Upload a 72x72 RGB565 LE image to shared gallery index 0..29.
+
+        Display it with ``set_display_key_pic_slots`` using ``index + 1``.
+        """
+        self._upload_picture(
+            payload=rgb565_payload,
+            target_dev=1,
+            pic_slot=index,
+            sub_item=0,
+            gallery=True,
         )
 
     def upload_dock_screensaver(self, rgb565_payload: bytes) -> None:

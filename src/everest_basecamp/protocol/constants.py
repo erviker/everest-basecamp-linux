@@ -80,6 +80,7 @@ NUM_DISPLAY_KEYS = 4
 DOCK_SCREENSAVER_SIZE = (240, 204)
 DOCK_BANNER_SIZE = (128, 32)
 DISPLAY_KEY_SIZE = (72, 72)
+GALLERY_SIZE = 30  # shared 72x72 images, selected on D1..D4 as index + 1
 
 # Media Dock menu indices reported in FW_EXTEND_INFO.byMMDockMenuIndex
 # Follows nibble scheme: (menu_bit + 1) << 4 | sub_item

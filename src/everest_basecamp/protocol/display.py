@@ -53,6 +53,7 @@ from .constants import (
     DISPLAY_KEY_SIZE,
     DOCK_BANNER_SIZE,
     DOCK_SCREENSAVER_SIZE,
+    GALLERY_SIZE,
     REPORT_SIZE,
     STATUS_BUSY,
     STATUS_ERROR,
@@ -569,12 +570,14 @@ def upload_rgb565_image(
     max_retries: int = 20,
     sleep_fn: Optional[Callable[[float], None]] = None,
     abort: Optional[Callable[[], None]] = None,
+    gallery: bool = False,
 ) -> None:
     """Execute the full StartPicUpdate feature report transfer sequence.
 
     ``target_dev`` is 0 for Media Dock or 1 for Numpad display keys (D1..D4).
     ``pic_slot`` is 1 for dock screensaver (240x204), 2..6 for banner (128x32),
-    or 1..5 for display key profile slot (72x72).
+    or 1..5 for display key profile slot (72x72). With ``gallery`` set, ``pic_slot``
+    is instead the shared gallery index 0..29 (72x72, numpad only).
     ``abort`` runs on failure, before the keyboard target is restored.
     """
     if target_dev == 0:
@@ -584,9 +587,13 @@ def upload_rgb565_image(
     elif target_dev == 1:
         expected_size = DISPLAY_KEY_SIZE
         select_target = TARGET_NUMPAD_PIC
-        pic_mode = 0x03 if pic_slot == 6 else 0x02
+        pic_mode = 0x02
     else:
         raise ValueError(f"Unsupported target_dev: {target_dev}")
+    if gallery:
+        if target_dev != 1 or sub_item != 0 or not 0 <= pic_slot < GALLERY_SIZE:
+            raise ValueError(f"Gallery index must be 0..{GALLERY_SIZE - 1} on the numpad")
+        pic_mode = 0x03
 
     expected_len = expected_size[0] * expected_size[1] * 2
     if len(payload) != expected_len:
