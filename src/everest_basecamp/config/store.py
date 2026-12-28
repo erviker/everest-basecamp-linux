@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 from dataclasses import asdict, dataclass, field
@@ -257,6 +258,8 @@ def load_config(path: Path | None = None) -> AppConfig:
 
 
 _VALID_ACTION_TYPES = {"none", "command", "media", "volume", "profile", "lock", "url"}
+_HOST_ACTION_TYPES = {"command", "url"}
+_PATCHABLE_KEYS = {"layout", "active_profile", "game_mode", "dock", "ai", "profiles"}
 _VALID_LAYOUTS = {"iso_no", "ansi"}
 _VALID_COLOR_MODES = {"single", "dual", "rainbow"}
 _VALID_DOCK_KEYS = {
@@ -309,20 +312,68 @@ def _require_int_range(value: Any, lo: int, hi: int, field_name: str) -> int:
     return iv
 
 
-def apply_config_patch(cfg: AppConfig, patch: dict[str, Any]) -> list[str]:
+def _host_bindings(cfg: AppConfig) -> dict[str, tuple[str, str]]:
+    """Return every binding that runs a command or opens a URL, keyed by where it sits."""
+    found: dict[str, tuple[str, str]] = {}
+    for pk, prof in cfg.profiles.items():
+        bindings: dict[str, DisplayKeyConfig | DockActionConfig] = {
+            **{f"D{k}": dk for k, dk in prof.display_keys.items()},
+            **{f"dock {k}": action for k, action in prof.dock_custom_actions.items()},
+        }
+        for name, binding in bindings.items():
+            kind = binding.action_type.strip().lower()
+            if kind in _HOST_ACTION_TYPES:
+                found[f"profile {pk} {name}"] = (kind, binding.action_value)
+    return found
+
+
+def new_host_bindings(before: AppConfig, after: AppConfig) -> list[str]:
+    """Describe command and url bindings in ``after`` that ``before`` does not have."""
+    known = _host_bindings(before)
+    return [
+        f"{place}: {kind} {json.dumps(value, ensure_ascii=False)}"
+        for place, (kind, value) in _host_bindings(after).items()
+        if known.get(place) != (kind, value)
+    ]
+
+
+def replace_config(target: AppConfig, source: AppConfig) -> None:
+    """Take over the contents of ``source`` while keeping the shared ``target`` object."""
+    target.__dict__.update(source.__dict__)
+
+
+def apply_config_patch(cfg: AppConfig, patch: dict[str, Any], trusted: bool = False) -> list[str]:
     """Validate and deep-merge a partial configuration patch into ``cfg``.
 
     Returns a list of human-readable change descriptions. Raises ``ValueError``
-    on unknown keys or invalid field values without silently corrupting state.
+    on unknown keys or invalid field values and leaves ``cfg`` unchanged.
+
+    Pass ``trusted`` only for patches typed by a human. Other patches cannot touch
+    the ``ai`` section or add or change a binding that runs a command or opens a URL.
     """
     if not isinstance(patch, dict):
         raise ValueError("Config patch must be a JSON object")
 
-    changes: list[str] = []
-    allowed_top = {"layout", "active_profile", "game_mode", "dock", "ai", "profiles"}
     for key in patch:
-        if key not in allowed_top:
+        if key not in _PATCHABLE_KEYS:
             raise ValueError(f"Unknown top-level config key: {key!r}")
+    if not trusted and "ai" in patch:
+        raise ValueError("The ai section can only be changed by the user")
+
+    draft = copy.deepcopy(cfg)
+    try:
+        changes = _merge_patch(draft, patch)
+    except (OverflowError, TypeError) as exc:
+        raise ValueError(f"Invalid value in config patch: {exc}") from exc
+    blocked = [] if trusted else new_host_bindings(cfg, draft)
+    if blocked:
+        raise ValueError("Command and URL bindings need user approval: " + "; ".join(blocked))
+    replace_config(cfg, draft)
+    return changes
+
+
+def _merge_patch(cfg: AppConfig, patch: dict[str, Any]) -> list[str]:
+    changes: list[str] = []
 
     if "layout" in patch:
         layout = str(patch["layout"]).strip().lower()

@@ -46,7 +46,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "everest_patch_config",
-        "description": "Validate and apply a partial JSON config patch (profiles, display_keys, dock, game_mode, ai).",
+        "description": "Validate and apply a partial JSON config patch (profiles, display_keys, dock, game_mode). Bindings of type command or url and the ai section can only be changed by the user.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -119,7 +119,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "everest_configure_display_key",
-        "description": "Configure one Numpad OLED display key (D1..D4) badge style, icon, colors, action, and optionally upload.",
+        "description": "Configure one Numpad OLED display key (D1..D4) badge style, icon, colors, action, and optionally upload. Actions of type command or url can only be set by the user.",
         "inputSchema": {
             "type": "object",
             "properties": {

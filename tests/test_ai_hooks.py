@@ -91,6 +91,7 @@ def test_apply_config_patch_and_validation() -> None:
             },
             "ai": {"endpoint": "http://localhost:11434/v1", "model": "qwen2.5-coder:7b"},
         },
+        trusted=True,
     )
     assert len(changes) >= 6
     assert cfg.game_mode is True
@@ -148,7 +149,7 @@ def test_parse_and_apply_action_plan(tmp_path: Path, monkeypatch: pytest.MonkeyP
         calls.append(req)
         return {"ok": True}
 
-    res = apply_action_plan(plan, cfg, fake_send, lambda: save_config(cfg), apply_hardware=True)
+    res = apply_action_plan(plan, cfg, fake_send, lambda: save_config(cfg), allow_commands=True)
     assert res["ok"] is True
     cmds = [c["cmd"] for c in calls]
     assert "upload_display_key" in cmds

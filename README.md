@@ -86,6 +86,8 @@ Add the built in stdio MCP server to any MCP compatible client:
 }
 ```
 
+MCP clients can never bind a key to a command or URL, change an existing one, or edit the `ai` section. AI plans need your approval for command and URL bindings: a confirmation dialog in the GUI, or `everest-basecamp ai apply --allow-commands` in the CLI. A plan can never edit the `ai` section. The API key is only sent over https or to this machine.
+
 Pass `--direct` to bypass the background daemon socket and open the `hidraw` device directly (when the daemon is stopped).
 
 ## Related Project

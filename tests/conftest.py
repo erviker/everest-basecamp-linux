@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from typing import Any
 
 import pytest
+
+from everest_basecamp.daemon.service import HidrawTransport, TransportError
 
 _QAPP: Any = None
 
@@ -23,3 +26,18 @@ def _keep_qapp_alive() -> Any:
     if _QAPP is None:
         _QAPP = QApplication.instance() or QApplication([])
     yield _QAPP
+
+
+@pytest.fixture(autouse=True)
+def _isolate_from_host(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep tests away from the real keyboard, daemon socket and user config."""
+    base: Path = tmp_path_factory.mktemp("host")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(base / "config"))
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(base / "run"))
+
+    def refuse(_self: HidrawTransport) -> None:
+        raise TransportError("tests must not open the keyboard")
+
+    monkeypatch.setattr(HidrawTransport, "open", refuse)

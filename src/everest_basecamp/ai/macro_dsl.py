@@ -316,6 +316,7 @@ def build_capability_schema(layout: str = "iso_no") -> dict[str, Any]:
         "safety_constraints": [
             "Firmware flashing, bootloader, sector erase/write, and SaveFlash reset commands are disabled.",
             "Only api_key_env (environment variable name) may be configured, never plaintext secrets.",
+            "Actions of type command and url and the ai section need approval from the user.",
         ],
         "lighting_effects": [e.name.lower() for e in Effect],
         "badge_styles": list(BADGE_STYLES),
