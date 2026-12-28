@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import shlex
 import shutil
 import subprocess
@@ -57,6 +58,25 @@ def send_desktop_notification(title: str, summary: str) -> bool:
     return False
 
 
+def _launch(args: list[str]) -> None:
+    """Start a program that keeps running when the daemon service restarts."""
+    if shutil.which(args[0]) is None:
+        raise FileNotFoundError(f"{args[0]} was not found")
+    systemd_run = shutil.which("systemd-run")
+    user_manager = os.path.join(os.environ.get("XDG_RUNTIME_DIR", ""), "systemd/private")
+    if systemd_run and os.path.exists(user_manager):
+        # A scope of its own moves the program out of the daemon's cgroup.
+        # systemd-run would otherwise replace $NAME in the arguments.
+        scope = "--user --scope --quiet --collect --expand-environment=no --".split()
+        args = [systemd_run, *scope, *args]
+    subprocess.Popen(
+        args,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+
+
 def dispatch_action(
     cfg: ActionBinding,
     switch_profile_cb: Callable[[int], None] | None = None,
@@ -71,23 +91,13 @@ def dispatch_action(
         if kind == "command" and value:
             args = shlex.split(value)
             if args:
-                subprocess.Popen(
-                    args,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    start_new_session=True,
-                )
+                _launch(args)
                 return True
         elif kind == "url" and value:
             if value.startswith(("http://", "https://")):
                 xdg_open = shutil.which("xdg-open")
                 if xdg_open:
-                    subprocess.Popen(
-                        [xdg_open, value],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        start_new_session=True,
-                    )
+                    _launch([xdg_open, value])
                     return True
         elif kind == "media":
             playerctl = shutil.which("playerctl")
