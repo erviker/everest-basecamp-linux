@@ -502,6 +502,16 @@ class EverestDaemon:
             profile = int(req.get("profile", self.config.active_profile))
             payload = load_image_rgb565_le(str(req["image_path"]), DISPLAY_KEY_SIZE)
             dev.upload_display_key_image(key_index, payload, profile=profile)
+            # Allow Numpad flash commit to settle before querying/updating slots or next upload
+            time.sleep(0.35)
+            try:
+                slots = list(dev.get_display_key_pic_slots())
+                if len(slots) == 4 and slots[key_index - 1] != profile:
+                    safe_slots = [s if 1 <= s <= 5 else profile for s in slots]
+                    safe_slots[key_index - 1] = profile
+                    dev.set_display_key_pic_slots(*safe_slots)
+            except (TransportError, TimeoutError, DeviceCommandError):
+                pass
             return {"ok": True}
         if cmd == "upload_screensaver":
             payload = load_image_rgb565_le(str(req["image_path"]), DOCK_SCREENSAVER_SIZE)

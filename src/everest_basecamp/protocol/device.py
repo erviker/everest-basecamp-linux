@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import struct
+import time
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Mapping, Sequence
@@ -285,6 +286,7 @@ class EverestDevice:
             target_dev=1,
             pic_slot=profile,
             sub_item=key_index - 1,
+            sleep_fn=time.sleep,
         )
 
     def upload_dock_screensaver(self, rgb565_payload: bytes) -> None:
@@ -296,6 +298,7 @@ class EverestDevice:
             target_dev=0,
             pic_slot=1,
             sub_item=0,
+            sleep_fn=time.sleep,
         )
 
     def upload_dock_profile_banner(self, profile: int, rgb565_payload: bytes) -> None:
@@ -309,6 +312,7 @@ class EverestDevice:
             target_dev=0,
             pic_slot=profile + 1,
             sub_item=0,
+            sleep_fn=time.sleep,
         )
 
     def reset_dock_screensaver(self, mask: int = 1) -> None:

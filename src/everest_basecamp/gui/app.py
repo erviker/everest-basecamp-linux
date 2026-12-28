@@ -280,7 +280,7 @@ class MainWindow(QMainWindow):
 
     def _send_request(self, req: dict[str, Any]) -> dict[str, Any]:
         try:
-            return send_ipc_request(req, timeout=8.0)
+            return send_ipc_request(req, timeout=30.0)
         except OSError as exc:
             return {"ok": False, "error": f"Daemon unreachable: {exc}"}
 

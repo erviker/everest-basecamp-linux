@@ -37,8 +37,9 @@ Sent via `HIDIOCSFEATURE(65)` and polled via `HIDIOCGFEATURE(65)`:
 |---|---|---|
 | Select Target | `AA 55 21 <target>` | `0`=keyboard, `1`=Media Dock info, `2`=Numpad info, `3`=Media Dock pic flash, `4`=Numpad pic flash |
 | Get Device Info | `AA 55 80` | Returns `vid` (`u16 LE`), `pid` (`u16 LE`), `fwVer` (`u16 LE`), `bootloadVer` (`u16 LE`) |
-| Query Pic Status | `AA 55 22` | Returns status byte (`FA`=OK, `FB`=busy, `FC`=OK, `FE`=error) and active target |
-| Start Pic Update | `AA 55 10 <len:3LE> <csum:2LE> <sub:2LE> 00 <pic:3LE>` | Initiates RGB565 LE image upload (`len` in bytes, `csum` = 16 bit sum of bytes) |
+| Query Pic Status | `AA 55 22` | Returns echoed cmd at `reply[2]`, status at `reply[3]` (`FA`=OK, `FB`=busy, `FE`=error), and active target at `reply[4]` |
+| Start Pic Update | `AA 55 10 <len:3LE> <csum:2LE> 00 00 <mode:1> <pic:1> <sub:1>` | Initiates RGB565 LE picture upload (`0x1000c2a0`, `mode=0x02`, `0x03` for numpad slot 6) |
+| Abort Pic Update | `AA 55 7F` | Aborts an active or interrupted picture upload (`0x1000d550`) |
 
 Subdevice VID/PID verified in `GetSubDeviceInfo` (`0x10005e30`):
 - Subdevice 0 (Media Dock): `0x060B:0x7A1F`
@@ -128,7 +129,7 @@ Subdevice VID/PID verified in `GetSubDeviceInfo` (`0x10005e30`):
 - Media Dock status banner (`byTargetDev=0`, `byTargetPic=2..6`): `128×32` (`8192` bytes = `0x2000`)
 - Numpad Display Keys D1 to D4 (`byTargetDev=1`, `byTargetSubItem=0..3`, `byTargetPic=1..5`): `72×72` (`10368` bytes = `0x2880`)
 - Conversion: top to bottom, left to right, RGB565 little endian: `((R >> 3) << 11) | ((G >> 2) << 5) | (B >> 3)`
-- Sequence: `SelectTarget(3 or 4)` -> `StartPicUpdate(0x10 header)` -> send 64 byte feature report chunks until all bytes sent (polling `HIDIOCGFEATURE` and retrying on `0xFB` busy, accepting `0xFA` or `0xFC` as OK, stopping on `0xFE` error) -> `SelectTarget(0)`
+- Sequence (`0x1000c2a0` / `0x1000c710` / `0x1000cad0`): `SelectTarget(3 or 4)` -> `QueryPicStatus(0x22)` -> `StartPicUpdate(0x10)` (replies keep the `AA 55 <cmd>` prefix with status at `reply[3]`) -> wait for sector erase -> send 64 byte feature report chunks until all bytes sent (`AA 55 10 <status> <rx_bytes:3LE> [<csum:2LE> <commit:1>]`, accepting `0xFC` or `0xFA` with matching cumulative byte count, retrying `0xFB` busy, and aborting with `AA 55 7F` on failure) -> `SelectTarget(0)`
 
 ## Asynchronous Input Reports
 

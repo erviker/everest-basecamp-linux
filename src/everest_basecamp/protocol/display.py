@@ -473,21 +473,28 @@ def build_query_pic_status() -> bytes:
     return pad64(bytes([0xAA, 0x55, 0x22]))
 
 
+def build_abort_pic_update() -> bytes:
+    """Build AA 55 7F abort feature report (64 bytes, SDKDLL 0x1000d550)."""
+    return pad64(bytes([0xAA, 0x55, 0x7F]))
+
+
 def build_start_pic_update(
     payload_len: int,
     csum: int,
     sub_item: int,
     pic_slot: int,
+    pic_mode: int = 0x02,
 ) -> bytes:
     """Build AA 55 10 image transfer header feature report (64 bytes).
 
-    Verified from SDKDLL.dll 0x1000c4b0:
+    Verified from SDKDLL.dll 0x1000c2a0 (picture upload, NOT IAP 0x1000c4b0):
       [0..2]   AA 55 10
       [3..5]   data length (24 bit LE)
       [6..7]   16 bit checksum (LE)
-      [8..9]   target sub item (uint16 LE, 0..3 for D1..D4)
-      [10]     00
-      [11..13] target pic slot (24 bit LE, 1 for screensaver, 1..5 for profile)
+      [8..9]   00 00
+      [10]     pic mode (0x02 for normal pictures, 0x03 for numpad pic slot 6)
+      [11]     target pic slot (1 for screensaver, 2..6 for banner, 1..5 for D1..D4)
+      [12]     target sub item (0..3 for D1..D4, 0 for Media Dock)
     """
     return pad64(
         bytes(
@@ -500,12 +507,11 @@ def build_start_pic_update(
                 (payload_len >> 16) & 0xFF,
                 csum & 0xFF,
                 (csum >> 8) & 0xFF,
-                sub_item & 0xFF,
-                (sub_item >> 8) & 0xFF,
                 0x00,
+                0x00,
+                pic_mode & 0xFF,
                 pic_slot & 0xFF,
-                (pic_slot >> 8) & 0xFF,
-                (pic_slot >> 16) & 0xFF,
+                sub_item & 0xFF,
             ]
         )
     )
@@ -547,13 +553,14 @@ def upload_rgb565_image(
     ``pic_slot`` is 1 for dock screensaver (240x204), 2..6 for banner (128x32),
     or 1..5 for display key profile slot (72x72).
     """
-    expected_len: int
     if target_dev == 0:
         expected_size = DOCK_SCREENSAVER_SIZE if pic_slot == 1 else DOCK_BANNER_SIZE
         select_target = TARGET_DOCK_PIC
+        pic_mode = 0x02
     elif target_dev == 1:
         expected_size = DISPLAY_KEY_SIZE
         select_target = TARGET_NUMPAD_PIC
+        pic_mode = 0x03 if pic_slot == 6 else 0x02
     else:
         raise ValueError(f"Unsupported target_dev: {target_dev}")
 
@@ -561,19 +568,32 @@ def upload_rgb565_image(
     if len(payload) != expected_len:
         raise ValueError(f"Payload length {len(payload)} does not match expected {expected_len}")
 
-    def _wait_status(expected_cmd: int | None = None) -> int:
-        for _ in range(max_retries):
+    def _sleep(sec: float) -> None:
+        if sleep_fn is not None:
+            sleep_fn(sec)
+
+    def _send_and_wait_cmd(
+        cmd_pkt: bytes,
+        expected_cmd: int,
+        retries: int,
+        post_send_s: float,
+        post_poll_s: float,
+    ) -> bytes:
+        for _ in range(retries):
+            set_feature(cmd_pkt)
+            _sleep(post_send_s)
             reply = get_feature()
-            status = reply[2] if len(reply) > 2 else 0
-            if expected_cmd is not None and len(reply) > 1 and reply[1] != expected_cmd:
-                status = STATUS_BUSY
-            if status in (STATUS_OK_FA, STATUS_OK_FC):
-                return status
+            cmd_echo = reply[2] if len(reply) > 2 else 0
+            status = reply[3] if len(reply) > 3 else 0
             if status == STATUS_ERROR:
-                raise RuntimeError(f"Device rejected image transfer (status 0x{status:02X})")
-            if sleep_fn is not None:
-                sleep_fn(0.02)
-        raise TimeoutError("Timed out waiting for image transfer ACK from keyboard")
+                raise RuntimeError(
+                    f"Device rejected feature cmd 0x{expected_cmd:02X} (status 0x{status:02X})"
+                )
+            if cmd_echo == expected_cmd and status == STATUS_OK_FA:
+                _sleep(post_poll_s)
+                return reply
+            _sleep(post_poll_s)
+        raise TimeoutError(f"Timed out waiting for ACK to feature cmd 0x{expected_cmd:02X}")
 
     csum = checksum16(payload)
     if csum == 0:
@@ -582,23 +602,96 @@ def upload_rgb565_image(
         payload = bytes(mutable)
         csum = 1
 
+    completed = False
     try:
-        set_feature(build_select_target(select_target))
-        _wait_status(0x21)
-        set_feature(build_start_pic_update(len(payload), csum, sub_item, pic_slot))
-        _wait_status(0x10)
-        for chunk in chunk_payload(payload):
-            for attempt in range(max_retries):
+        # Select target (3 = dock pic flash, 4 = numpad pic flash) and verify with 0x22
+        selected = False
+        for _attempt in range(2):
+            _send_and_wait_cmd(build_select_target(select_target), 0x21, max_retries, 0.03, 0.03)
+            q_reply = _send_and_wait_cmd(build_query_pic_status(), 0x22, max_retries, 0.03, 0.04)
+            active_target = q_reply[4] if len(q_reply) > 4 else select_target
+            if active_target == select_target:
+                selected = True
+                break
+        if not selected:
+            raise RuntimeError(f"Device did not switch to picture target {select_target}")
+
+        # StartPicUpdate (0x10) triggers SPI NOR sector erase
+        _send_and_wait_cmd(
+            build_start_pic_update(len(payload), csum, sub_item, pic_slot, pic_mode=pic_mode),
+            0x10,
+            max(max_retries, 30),
+            0.12,
+            0.08,
+        )
+
+        chunks = chunk_payload(payload)
+        total_chunks = len(chunks)
+        for idx, chunk in enumerate(chunks):
+            is_first = idx == 0
+            is_last = idx == total_chunks - 1
+            expected_bytes = min(len(payload), (idx + 1) * REPORT_SIZE)
+            chunk_retries = max(max_retries, 80 if (is_first or is_last) else 40)
+            busy_delay = 0.02 if (is_first or is_last) else 0.005
+            err_retries = 0
+            accepted = False
+            for _attempt in range(chunk_retries):
                 set_feature(chunk)
+                _sleep(0.001)
                 reply = get_feature()
-                status = reply[2] if len(reply) > 2 else 0
-                if status in (STATUS_OK_FA, STATUS_OK_FC):
+                # Live hardware preserves the AA 55 10 prefix on chunk replies:
+                # [0..2]=AA 55 10, [3]=status, [4..6]=rx_bytes (24 bit LE),
+                # [7..8]=echo_csum (16 bit LE), [9]=commit status (on final chunk).
+                status = reply[3] if len(reply) > 3 else 0
+                if status == STATUS_OK_FC:
+                    accepted = True
                     break
+                if status == STATUS_OK_FA:
+                    rx_bytes = (
+                        reply[4] | (reply[5] << 8) | (reply[6] << 16) if len(reply) > 6 else 0
+                    )
+                    if rx_bytes == expected_bytes:
+                        if is_last and len(reply) > 9:
+                            echo_csum = reply[7] | (reply[8] << 8)
+                            commit_status = reply[9]
+                            if (reply[7] | reply[8] | reply[9]) != 0:
+                                if echo_csum != csum:
+                                    raise RuntimeError(
+                                        f"Image checksum mismatch: sent 0x{csum:04X}, got 0x{echo_csum:04X}"
+                                    )
+                                if commit_status != STATUS_OK_FA:
+                                    raise RuntimeError(
+                                        f"Image flash commit failed (status 0x{commit_status:02X})"
+                                    )
+                        accepted = True
+                        break
+                    if rx_bytes > expected_bytes:
+                        raise RuntimeError(
+                            f"Device byte counter ahead of host ({rx_bytes} > {expected_bytes})"
+                        )
+                    _sleep(busy_delay)
+                    continue
                 if status == STATUS_ERROR:
-                    raise RuntimeError("Device reported 0xFE error during image chunk upload")
-                if attempt == max_retries - 1:
-                    raise TimeoutError("Device remained busy (0xFB) during image chunk upload")
-                if sleep_fn is not None:
-                    sleep_fn(0.02)
+                    if is_last and err_retries < 10:
+                        err_retries += 1
+                        _sleep(0.05)
+                        continue
+                    raise RuntimeError(
+                        f"Device reported 0xFE error on chunk {idx + 1}/{total_chunks}"
+                    )
+                _sleep(busy_delay)
+            if not accepted:
+                raise TimeoutError(f"Device remained busy during chunk {idx + 1}/{total_chunks}")
+        completed = True
     finally:
-        set_feature(build_select_target(TARGET_KEYBOARD))
+        if not completed:
+            try:
+                set_feature(build_abort_pic_update())
+                _sleep(0.05)
+            except Exception:
+                pass
+        try:
+            set_feature(build_select_target(TARGET_KEYBOARD))
+            _sleep(0.03)
+        except Exception:
+            pass
