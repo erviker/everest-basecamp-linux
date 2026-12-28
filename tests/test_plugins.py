@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 import json
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
@@ -123,6 +124,24 @@ def test_handle_errors_are_answers(tmp_path: Path) -> None:
     assert plugin_host.handle({"plugin": "good", "action": "refuse"})["error"] == "no thanks"
     assert "not enabled" in plugin_host.handle({"plugin": "other"})["error"]
     assert plugin_host.handle({"plugin": "good", "action": "fine"}) == {"ok": True}
+
+
+def test_plugin_enabled_while_running_gets_ticks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ticked = threading.Event()
+    monkeypatch.setattr(host, "TICK_SEC", 0.01)
+    monkeypatch.setattr(_Good, "tick", lambda _self: ticked.set())
+    enabled: list[str] = []
+    plugin_host = host.PluginHost(Rig(tmp_path).overlay, lambda: enabled, tmp_path)
+    plugin_host.start()
+    time.sleep(0.1)  # let the thread start waiting with nothing to run
+    enabled.append("good")
+    try:
+        assert plugin_host.handle({"action": "reload"})["running"] == ["good"]
+        assert ticked.wait(timeout=2.0)
+    finally:
+        plugin_host.stop()
 
 
 def test_disabling_stops_the_plugin_and_clears_its_overlay(tmp_path: Path) -> None:

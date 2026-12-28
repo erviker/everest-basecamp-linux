@@ -129,6 +129,7 @@ class PluginHost:
             return
         self._errors.pop(name, None)
         self._running[name] = _RunningPlugin(plugin, ctx)
+        self._wake.set()  # the tick thread sleeps without a timeout while nothing runs
         log.info("Plugin %s started", name)
 
     def _stop_plugin(self, name: str) -> None:
