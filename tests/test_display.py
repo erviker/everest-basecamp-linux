@@ -10,6 +10,8 @@ from everest_basecamp.protocol.constants import (
     DOCK_SCREENSAVER_SIZE,
 )
 from everest_basecamp.protocol.display import (
+    BADGE_ICONS,
+    BADGE_STYLES,
     build_start_pic_update,
     checksum16,
     image_to_rgb565_le,
@@ -95,3 +97,28 @@ def test_render_and_upload_dock_profile_banner() -> None:
     assert sent[0][:4] == bytes([0xAA, 0x55, 0x21, 3])  # Dock pic target
     assert int.from_bytes(sent[1][11:14], "little") == 2  # Profile 1 banner slot
     assert sent[-1][:4] == bytes([0xAA, 0x55, 0x21, 0])
+
+
+def test_badge_styles_icons_and_multiline() -> None:
+    for style in BADGE_STYLES:
+        img = render_badge_image(
+            "LOCK\nPC",
+            bg_color=(22, 22, 25),
+            fg_color=(236, 236, 239),
+            accent_color=(217, 119, 36),
+            style=style,
+            icon="lock",
+        )
+        assert img.size == DISPLAY_KEY_SIZE
+        assert img.mode == "RGB"
+        assert len(image_to_rgb565_le(img, DISPLAY_KEY_SIZE)) == 72 * 72 * 2
+
+    for icon in BADGE_ICONS:
+        img = render_badge_image("", style="framed", icon=icon)
+        assert img.size == DISPLAY_KEY_SIZE
+        assert len(image_to_rgb565_le(img, DISPLAY_KEY_SIZE)) == 72 * 72 * 2
+
+    # Two-line pipe separator and unknown style fallback stay safe
+    pipe_img = render_badge_image("MIC|MUTE", style="unknown_style", icon="mic")
+    assert pipe_img.size == DISPLAY_KEY_SIZE
+    assert len(image_to_rgb565_le(pipe_img, DISPLAY_KEY_SIZE)) == 72 * 72 * 2

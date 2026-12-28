@@ -30,7 +30,7 @@ everest-basecamp = "everest_basecamp.cli.main:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-everest_basecamp = ["data/*.json"]
+everest_basecamp = ["data/*.json", "gui/icons/*.svg"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,21 +1,44 @@
-"""Interactive visual keyboard canvas supporting ISO Norwegian and ANSI layouts."""
+"""Interactive visual keyboard canvas styled after anodized aluminum + matte PBT keycaps."""
 
 from __future__ import annotations
 
 from typing import Any
 
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QColor, QFont, QLinearGradient, QMouseEvent, QPainter, QPaintEvent, QPen
+from PySide6.QtGui import QColor, QFont, QFontMetricsF, QMouseEvent, QPainter, QPaintEvent, QPen
 from PySide6.QtWidgets import QToolTip, QWidget
 
 from ..data import load_keymap
 
+_SHORT_LABELS: dict[str, str] = {
+    "Play/Pause": "Play",
+    "Scroll Lk": "ScrLk",
+    "Prt Sc": "PrtSc",
+    "Num Lk": "Num",
+    "Num Enter": "Ent",
+    "Num +": "+",
+    "Num -": "-",
+    "Num *": "*",
+    "Num /": "/",
+    "Num .": ".",
+    "Insert": "Ins",
+    "Caps Lk": "Caps",
+}
+
+
+def _compact_label(raw: str) -> str:
+    if raw in _SHORT_LABELS:
+        return _SHORT_LABELS[raw]
+    if raw.startswith("Num ") and len(raw) == 5:
+        return raw[4]
+    return raw
+
 
 class KeyboardWidget(QWidget):
-    """Draws the Everest Max with selectable, hoverable, and paintable physical keys."""
+    """Draws the Everest Max with tactile dark keycaps, LED rim underglow, hover, and painting."""
 
     key_clicked = Signal(dict)
-    key_painted = Signal(int, str)  # (matrix_id, "#rrggbb")
+    key_painted = Signal(int, str)  # (matrix_id, "#rrggbb" or "")
 
     def __init__(self, layout: str = "iso_no", parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -26,10 +49,10 @@ class KeyboardWidget(QWidget):
         self._selected_dll_id: int | None = None
         self._hovered_dll_id: int | None = None
         self._paint_mode = False
-        self._paint_color = QColor("#00aaff")
+        self._paint_color = QColor("#d97724")
         self._dragging = False
         self._erasing = False
-        self.setMinimumSize(760, 270)
+        self.setMinimumSize(760, 260)
         self.setMouseTracking(True)
         self.set_layout(layout)
 
@@ -76,17 +99,21 @@ class KeyboardWidget(QWidget):
         span_x = max(1.0, max_x - min_x)
         span_y = max(1.0, max_y - min_y)
 
-        pad = 14.0
+        pad = 16.0
         avail_w = max(100.0, self.width() - pad * 2)
         avail_h = max(80.0, self.height() - pad * 2)
         unit = min(avail_w / span_x, avail_h / span_y)
         off_x = pad + (avail_w - span_x * unit) / 2.0
         off_y = pad + (avail_h - span_y * unit) / 2.0
-        gap = max(2.5, unit * 0.085)
+        gap = max(2.5, unit * 0.09)
 
         for key in self._keys:
+            ky = float(key["y"])
+            # Slightly tuck the detached Media Dock bar closer to the F-row so it reads cleanly
+            if ky < -0.5:
+                ky += 0.18
             rx = off_x + (float(key["x"]) - min_x) * unit + gap / 2.0
-            ry = off_y + (float(key["y"]) - min_y) * unit + gap / 2.0
+            ry = off_y + (ky - min_y) * unit + gap / 2.0
             rw = float(key["w"]) * unit - gap
             rh = float(key["h"]) * unit - gap
             self._rects.append((QRectF(rx, ry, rw, rh), key))
@@ -99,11 +126,20 @@ class KeyboardWidget(QWidget):
         del event
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setBrush(QColor("#0d131d"))
-        painter.setPen(QPen(QColor("#1f2b3f"), 1.0))
-        painter.drawRoundedRect(self.rect().adjusted(0, 0, -1, -1), 8.0, 8.0)
 
-        font = QFont("Sans Serif", 8)
+        # Anodized gunmetal chassis frame
+        outer = self.rect().adjusted(0, 0, -1, -1)
+        painter.setBrush(QColor("#19191d"))
+        painter.setPen(QPen(QColor("#2c2c33"), 1.0))
+        painter.drawRoundedRect(outer, 7.0, 7.0)
+
+        # Recessed dark key switch well
+        well = outer.adjusted(8, 8, -8, -8)
+        painter.setBrush(QColor("#0e0e10"))
+        painter.setPen(QPen(QColor("#222227"), 1.0))
+        painter.drawRoundedRect(well, 4.0, 4.0)
+
+        font = QFont("DejaVu Sans", 7)
         font.setWeight(QFont.Weight.DemiBold)
         painter.setFont(font)
 
@@ -111,37 +147,69 @@ class KeyboardWidget(QWidget):
             matrix_id = int(key["matrix_id"])
             dll_id = int(key["dll_id"])
             zone = str(key.get("zone", "main"))
-            base_bg = QColor("#1a2333") if zone != "display" else QColor("#1b2e47")
-            is_painted = matrix_id in self._colors
-            fill = self._colors.get(matrix_id, base_bg)
+            led = self._colors.get(matrix_id)
             is_selected = self._selected_dll_id == dll_id
             is_hovered = self._hovered_dll_id == dll_id
 
+            # Keycap skirt / LED underglow base
+            skirt_rect = rect.adjusted(0.0, 1.0, 0.0, 0.0)
+            if led is not None:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(led.darker(150))
+                painter.drawRoundedRect(skirt_rect, 3.5, 3.5)
+            else:
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor("#141417"))
+                painter.drawRoundedRect(skirt_rect, 3.5, 3.5)
+
+            # Matte PBT keycap top surface
+            face = rect.adjusted(0.5, 0.0, -0.5, -2.0)
+            base_face = QColor("#232328") if zone != "display" else QColor("#21262e")
+            if is_hovered:
+                base_face = base_face.lighter(118)
+            if led is not None:
+                # Subtle backlight tint across matte keycap rather than flat neon block
+                tint_r = int(base_face.red() * 0.68 + led.red() * 0.32)
+                tint_g = int(base_face.green() * 0.68 + led.green() * 0.32)
+                tint_b = int(base_face.blue() * 0.68 + led.blue() * 0.32)
+                face_fill = QColor(tint_r, tint_g, tint_b)
+            else:
+                face_fill = base_face
+
             if is_selected:
-                border = QColor("#38bdf8")
-                pen_w = 2.2
-            elif is_hovered:
-                border = QColor("#7dd3fc")
+                border = QColor("#d97724")
                 pen_w = 1.6
-            elif is_painted:
-                border = fill.lighter(135)
+            elif is_hovered:
+                border = QColor("#64646d")
+                pen_w = 1.2
+            elif led is not None:
+                border = led.lighter(110)
                 pen_w = 1.2
             else:
-                border = QColor("#2c3b54")
-                pen_w = 1.0
-
-            grad = QLinearGradient(rect.topLeft(), rect.bottomLeft())
-            grad.setColorAt(0.0, fill.lighter(116 if is_hovered else 110))
-            grad.setColorAt(1.0, fill.darker(108))
+                border = QColor("#323239")
+                pen_w = 0.9
 
             painter.setPen(QPen(border, pen_w))
-            painter.setBrush(grad)
-            painter.drawRoundedRect(rect, 5.5, 5.5)
+            painter.setBrush(face_fill)
+            painter.drawRoundedRect(face, 3.0, 3.0)
 
-            lum = 0.299 * fill.red() + 0.587 * fill.green() + 0.114 * fill.blue()
-            painter.setPen(QColor("#0f172a") if lum > 155 else QColor("#e5edf8"))
-            label = str(key.get("label", ""))
-            painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, label)
+            # Top legend with auto-fit font size so no keycap text ever clips
+            if led is not None:
+                lum = 0.299 * led.red() + 0.587 * led.green() + 0.114 * led.blue()
+                legend_col = led.lighter(165) if lum > 60 else QColor("#ececef")
+            else:
+                legend_col = QColor("#c8c8cf")
+            painter.setPen(legend_col)
+            label = _compact_label(str(key.get("label", "")))
+            fit_font = QFont(font)
+            avail_text_w = max(8.0, face.width() - 5.0)
+            pt = 7.2 if len(label) <= 3 else 6.6
+            fit_font.setPointSizeF(pt)
+            while pt > 5.0 and QFontMetricsF(fit_font).horizontalAdvance(label) > avail_text_w:
+                pt -= 0.4
+                fit_font.setPointSizeF(pt)
+            painter.setFont(fit_font)
+            painter.drawText(face, Qt.AlignmentFlag.AlignCenter, label)
 
     def _hit_test(self, pos: QPointF) -> dict[str, Any] | None:
         for rect, key in self._rects:
@@ -182,7 +250,7 @@ class KeyboardWidget(QWidget):
         if new_hover != self._hovered_dll_id:
             self._hovered_dll_id = new_hover
             if key is not None:
-                tip = f"{key['full_name']}  (Matrix {key['matrix_id']} · DLL {key['dll_id']})"
+                tip = f"{key['full_name']}  [M:{key['matrix_id']} D:{key['dll_id']}]"
                 QToolTip.showText(event.globalPosition().toPoint(), tip, self)
             else:
                 QToolTip.hideText()

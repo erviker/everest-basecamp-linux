@@ -1,4 +1,4 @@
-"""Media Dock apps, clock, telemetry gauges, display brightness, and Custom Mode tab."""
+"""Media Dock configuration page with balanced 2-column industrial layout."""
 
 from __future__ import annotations
 
@@ -6,20 +6,19 @@ from pathlib import Path
 from typing import Any, Callable
 
 from PIL import Image
-from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor, QImage, QPixmap
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QColorDialog,
     QComboBox,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QGridLayout,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
-    QProgressBar,
     QPushButton,
     QScrollArea,
     QSlider,
@@ -29,25 +28,33 @@ from PySide6.QtWidgets import (
 )
 
 from ..config.store import AppConfig, DockActionConfig
-from ..protocol.constants import DOCK_BANNER_SIZE, DOCK_BUTTON_NAMES
+from ..protocol.constants import DOCK_BANNER_SIZE, DOCK_BUTTON_NAMES, DOCK_SCREENSAVER_SIZE
 from ..protocol.display import render_banner_image
 from ..protocol.dock import SCREENSAVER_TYPES
 from ..protocol.lighting import parse_hex_color
+from .theme import (
+    TelemetryRow,
+    make_hairline,
+    make_section_header,
+    make_vhairline,
+    pil_to_pixmap,
+    text_on_color,
+)
 
 MENU_LABELS: list[tuple[str, str]] = [
-    ("clock", "Clock / Stopwatch / Timer"),
-    ("profile", "Profile Switcher"),
-    ("lighting", "Lighting Mode"),
+    ("clock", "Clock / Timer"),
+    ("profile", "Profiles"),
+    ("lighting", "Lighting"),
     ("volume", "Volume"),
     ("brightness", "Brightness"),
-    ("pc_info", "PC Info Gauges"),
+    ("pc_info", "PC Info"),
     ("apm", "APM Counter"),
     ("custom_mode", "Custom Mode"),
 ]
 
 DOCK_BUTTON_LABELS: list[tuple[str, str]] = [
     ("prev", "Prev Track Button"),
-    ("play_pause", "Play/Pause Button"),
+    ("play_pause", "Play / Pause Button"),
     ("next", "Next Track Button"),
     ("mute", "Mute Button"),
     ("scroll_left", "Dial Rotate Left"),
@@ -55,23 +62,31 @@ DOCK_BUTTON_LABELS: list[tuple[str, str]] = [
 ]
 
 
-def _make_gauge(maximum: int = 100) -> QProgressBar:
-    bar = QProgressBar()
-    bar.setRange(0, maximum)
-    bar.setValue(0)
-    bar.setFormat("0%")
-    return bar
-
-
-def _pil_to_pixmap(img: Image.Image) -> QPixmap:
-    rgb = img.convert("RGB")
-    data = rgb.tobytes("raw", "RGB")
-    qimg = QImage(data, rgb.width, rgb.height, rgb.width * 3, QImage.Format.Format_RGB888)
-    return QPixmap.fromImage(qimg.copy())
+def _render_screensaver_pixmap(accent_hex: str, label: str, w: int = 168, h: int = 143) -> QPixmap:
+    pix = QPixmap(w, h)
+    pix.fill(QColor("#101012"))
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(QPen(QColor("#2a2a30"), 1.0))
+    painter.drawRect(0, 0, w - 1, h - 1)
+    ring_size = min(w, h) - 38.0
+    rx = (w - ring_size) / 2.0
+    ry = (h - ring_size) / 2.0
+    painter.setPen(QPen(QColor(accent_hex), 2.0))
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    painter.drawEllipse(QRectF(rx, ry, ring_size, ring_size))
+    font = QFont("DejaVu Sans Mono", 8)
+    font.setWeight(QFont.Weight.DemiBold)
+    painter.setFont(font)
+    painter.setPen(QColor("#d4d4da"))
+    short = label.replace("_", " ").upper()[:14] or "DIAL"
+    painter.drawText(QRectF(0, 0, w, h), Qt.AlignmentFlag.AlignCenter, short)
+    painter.end()
+    return pix
 
 
 class DockTab(QWidget):
-    """Manage all Media Dock apps, clock, power, brightness, banners, and Custom Mode."""
+    """Manage all Media Dock apps, clock, display/power, artwork previews, and Custom Mode."""
 
     def __init__(
         self,
@@ -84,7 +99,7 @@ class DockTab(QWidget):
         self._config = config
         self._send = send_request
         self._save_cfg = save_cfg
-        self._menu_color = config.dock.menu_color or "#f3cc23"
+        self._menu_color = config.dock.menu_color or "#d97724"
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -92,200 +107,259 @@ class DockTab(QWidget):
         scroll.setWidgetResizable(True)
         container = QWidget()
         root = QVBoxLayout(container)
-        root.setContentsMargins(20, 16, 20, 16)
+        root.setContentsMargins(24, 18, 24, 18)
         root.setSpacing(14)
 
-        # Section 1: Live Telemetry Gauges & Active Dock App
-        stats_box = QGroupBox("Live System Telemetry & Active Dock App")
-        stats_root = QVBoxLayout(stats_box)
-        stats_root.setSpacing(10)
+        cols = QHBoxLayout()
+        cols.setSpacing(24)
 
-        active_row = QHBoxLayout()
-        active_row.addWidget(QLabel("Active Dock App:"))
-        self.lbl_active_app = QLabel("Idle")
-        self.lbl_active_app.setObjectName("BadgeDock")
-        active_row.addWidget(self.lbl_active_app)
-        active_row.addStretch()
-        self.chk_push = QCheckBox("Push live telemetry every second")
-        self.chk_push.setChecked(config.dock.push_telemetry)
-        btn_sync_hw = QPushButton("Sync from Hardware")
-        btn_sync_hw.clicked.connect(self.sync_from_hardware)
-        active_row.addWidget(self.chk_push)
-        active_row.addWidget(btn_sync_hw)
-        stats_root.addLayout(active_row)
+        def _fl(txt: str) -> QLabel:
+            lbl = QLabel(txt)
+            lbl.setObjectName("FormLabel")
+            return lbl
 
-        ggrid = QGridLayout()
-        ggrid.setHorizontalSpacing(18)
-        ggrid.setVerticalSpacing(8)
-        self.bar_cpu = _make_gauge()
-        self.bar_gpu = _make_gauge()
-        self.bar_ram = _make_gauge()
-        self.bar_disk = _make_gauge()
-        self.bar_net = _make_gauge()
-        self.bar_vol = _make_gauge()
-        self.bar_apm = _make_gauge(maximum=999)
-        self.bar_apm.setFormat("0 KPM")
+        # ---------------- Left Column: Menus, Clock, Display & Power ----------------
+        left = QVBoxLayout()
+        left.setSpacing(12)
 
-        entries: list[tuple[str, QProgressBar]] = [
-            ("CPU", self.bar_cpu),
-            ("GPU", self.bar_gpu),
-            ("RAM", self.bar_ram),
-            ("Disk", self.bar_disk),
-            ("Network", self.bar_net),
-            ("Volume", self.bar_vol),
-            ("APM (KPM)", self.bar_apm),
-        ]
-        for idx, (label, bar) in enumerate(entries):
-            r = idx // 2
-            c = (idx % 2) * 2
-            ggrid.addWidget(QLabel(f"{label}:"), r, c)
-            ggrid.addWidget(bar, r, c + 1)
-        ggrid.setColumnStretch(1, 1)
-        ggrid.setColumnStretch(3, 1)
-        stats_root.addLayout(ggrid)
-        root.addWidget(stats_box)
-
-        # Section 2: Media Dock Apps (Show Menus) & Accent Color
-        menus_box = QGroupBox("Media Dock Apps (Show Menus) & Accent Color")
-        menus_layout = QVBoxLayout(menus_box)
-        grid = QGridLayout()
+        left.addWidget(make_section_header("Dial Menus"))
+        mgrid = QGridLayout()
+        mgrid.setHorizontalSpacing(14)
+        mgrid.setVerticalSpacing(6)
         self._menu_checks: dict[str, QCheckBox] = {}
         for idx, (key, label) in enumerate(MENU_LABELS):
             chk = QCheckBox(label)
             chk.setChecked(bool(config.dock.menus.get(key, True)))
             chk.toggled.connect(lambda checked, k=key: self._guard_last_menu(k, checked))
             self._menu_checks[key] = chk
-            grid.addWidget(chk, idx // 2, idx % 2)
-        menus_layout.addLayout(grid)
+            mgrid.addWidget(chk, idx // 2, idx % 2)
+        left.addLayout(mgrid)
 
         color_row = QHBoxLayout()
-        color_row.addWidget(QLabel("Menu Accent Color:"))
+        color_row.addWidget(_fl("Accent Color"))
         self.btn_menu_color = QPushButton()
+        self.btn_menu_color.setFixedWidth(104)
         self.btn_menu_color.clicked.connect(self._pick_menu_color)
         self._refresh_color_button()
         color_row.addWidget(self.btn_menu_color)
         color_row.addStretch()
-        menus_layout.addLayout(color_row)
-        root.addWidget(menus_box)
+        left.addLayout(color_row)
 
-        # Section 3: Clock & Countdown Timer
-        clk_box = QGroupBox("Clock & Countdown Timer")
-        cform = QFormLayout(clk_box)
-        self.chk_digital = QCheckBox("Digital Clock Style")
+        left.addSpacing(4)
+        left.addWidget(make_section_header("Clock & Timer"))
+        clk_row = QHBoxLayout()
+        clk_row.setSpacing(14)
+        self.chk_digital = QCheckBox("Digital")
         self.chk_digital.setChecked(config.dock.is_digital_clock)
-        self.chk_12hr = QCheckBox("12 Hour Format")
+        self.chk_12hr = QCheckBox("12h")
         self.chk_12hr.setChecked(config.dock.is_12hr)
-        self.chk_notify_timer = QCheckBox("Desktop notification when Countdown Timer finishes")
+        self.chk_notify_timer = QCheckBox("Notify on timer end")
         self.chk_notify_timer.setChecked(config.dock.notify_timer_end)
-        btn_sync = QPushButton("Sync Clock Now")
+        btn_sync = QPushButton("Sync Clock")
+        btn_sync.setProperty("class", "ghost")
         btn_sync.clicked.connect(self._sync_clock)
-        cform.addRow("", self.chk_digital)
-        cform.addRow("", self.chk_12hr)
-        cform.addRow("", self.chk_notify_timer)
-        cform.addRow("", btn_sync)
-        root.addWidget(clk_box)
+        clk_row.addWidget(self.chk_digital)
+        clk_row.addWidget(self.chk_12hr)
+        clk_row.addWidget(self.chk_notify_timer)
+        clk_row.addStretch()
+        clk_row.addWidget(btn_sync)
+        left.addLayout(clk_row)
 
-        # Section 4: Screensaver, Power, Brightness & Banners
-        ss_box = QGroupBox("Screensaver, Power, Brightness & Profile Banners")
-        ssform = QFormLayout(ss_box)
-        ssform.setVerticalSpacing(9)
-        self.chk_ss_en = QCheckBox("Enable Screensaver")
+        left.addSpacing(4)
+        left.addWidget(make_section_header("Display & Power"))
+        dform = QFormLayout()
+        dform.setHorizontalSpacing(16)
+        dform.setVerticalSpacing(8)
+
+        self.chk_ss_en = QCheckBox("Enable screensaver")
         self.chk_ss_en.setChecked(config.dock.screensaver_enabled)
+        dform.addRow(_fl("Screensaver"), self.chk_ss_en)
+
         self.cmb_ss_type = QComboBox()
         for name in SCREENSAVER_TYPES:
             self.cmb_ss_type.addItem(name.replace("_", " ").title(), name)
         t_idx = self.cmb_ss_type.findData(config.dock.screensaver_type)
         if t_idx >= 0:
             self.cmb_ss_type.setCurrentIndex(t_idx)
+        self.cmb_ss_type.currentIndexChanged.connect(self._update_ss_preview)
+        dform.addRow(_fl("Idle View"), self.cmb_ss_type)
+
         self.spn_ss_delay = QSpinBox()
         self.spn_ss_delay.setRange(5, 1800)
         self.spn_ss_delay.setValue(config.dock.screensaver_delay_sec)
         self.spn_ss_delay.setSuffix(" s")
+        dform.addRow(_fl("Idle Delay"), self.spn_ss_delay)
 
-        self.chk_to_en = QCheckBox("Enable Display Turn Off")
+        to_row = QHBoxLayout()
+        self.chk_to_en = QCheckBox("Turn off after")
         self.chk_to_en.setChecked(config.dock.turn_off_enabled)
         self.spn_to_delay = QSpinBox()
         self.spn_to_delay.setRange(5, 1800)
         self.spn_to_delay.setValue(config.dock.turn_off_sec)
         self.spn_to_delay.setSuffix(" s")
+        to_row.addWidget(self.chk_to_en)
+        to_row.addWidget(self.spn_to_delay)
+        to_row.addStretch()
+        dform.addRow(_fl("Sleep"), to_row)
 
         self.spn_pixel_shift = QSpinBox()
         self.spn_pixel_shift.setRange(0, 200)
         self.spn_pixel_shift.setValue(config.dock.pixel_shift_time)
+        self.spn_pixel_shift.setSuffix(" s")
+        dform.addRow(_fl("Pixel Shift"), self.spn_pixel_shift)
 
-        self.chk_disp_sync = QCheckBox("Sync Display Brightness with Keyboard LEDs")
+        self.chk_disp_sync = QCheckBox("Follow keyboard LED brightness")
         self.chk_disp_sync.setChecked(config.dock.display_brightness_sync)
         self.chk_disp_sync.toggled.connect(self._on_disp_sync_toggled)
+        dform.addRow(_fl("Brightness"), self.chk_disp_sync)
 
         bright_row = QHBoxLayout()
         self.sld_disp_bright = QSlider(Qt.Orientation.Horizontal)
         self.sld_disp_bright.setRange(0, 100)
         self.sld_disp_bright.setValue(config.dock.display_brightness)
         self.lbl_disp_bright = QLabel(f"{config.dock.display_brightness}%")
-        self.lbl_disp_bright.setMinimumWidth(40)
+        self.lbl_disp_bright.setObjectName("MonoValue")
+        self.lbl_disp_bright.setFixedWidth(40)
+        self.lbl_disp_bright.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
         self.sld_disp_bright.valueChanged.connect(lambda v: self.lbl_disp_bright.setText(f"{v}%"))
         bright_row.addWidget(self.sld_disp_bright, 1)
         bright_row.addWidget(self.lbl_disp_bright)
         self._on_disp_sync_toggled(self.chk_disp_sync.isChecked())
+        dform.addRow(_fl("Level"), bright_row)
+        left.addLayout(dform)
 
-        img_row = QHBoxLayout()
+        apply_row = QHBoxLayout()
+        btn_apply_all = QPushButton("Apply && Save Settings")
+        btn_apply_all.setProperty("class", "primary")
+        btn_apply_all.clicked.connect(self._apply_dock_settings)
+        apply_row.addWidget(btn_apply_all)
+        apply_row.addStretch()
+        left.addLayout(apply_row)
+
+        self.lbl_status = QLabel("")
+        self.lbl_status.setObjectName("MutedText")
+        left.addWidget(self.lbl_status)
+        left.addStretch()
+
+        # ---------------- Right Column: Telemetry, Artwork Previews, Custom Mode ----------------
+        right = QVBoxLayout()
+        right.setSpacing(12)
+
+        right.addWidget(make_section_header("Live Dial & Telemetry"))
+        top_meta = QHBoxLayout()
+        top_meta.addWidget(_fl("Active"))
+        self.lbl_active_app = QLabel("Idle")
+        self.lbl_active_app.setObjectName("MonoValue")
+        top_meta.addWidget(self.lbl_active_app)
+        top_meta.addStretch()
+        self.chk_push = QCheckBox("Live push")
+        self.chk_push.setChecked(config.dock.push_telemetry)
+        btn_sync_hw = QPushButton("Sync from HW")
+        btn_sync_hw.setProperty("class", "ghost")
+        btn_sync_hw.clicked.connect(self.sync_from_hardware)
+        top_meta.addWidget(self.chk_push)
+        top_meta.addWidget(btn_sync_hw)
+        right.addLayout(top_meta)
+
+        self.bar_cpu = TelemetryRow("CPU")
+        self.bar_gpu = TelemetryRow("GPU")
+        self.bar_ram = TelemetryRow("RAM")
+        self.bar_disk = TelemetryRow("Disk")
+        self.bar_net = TelemetryRow("Net")
+        self.bar_vol = TelemetryRow("Volume")
+        self.bar_apm = TelemetryRow("APM", maximum=999)
+        self.bar_apm.set_reading(0, "0 KPM")
+        for meter in (
+            self.bar_cpu,
+            self.bar_gpu,
+            self.bar_ram,
+            self.bar_disk,
+            self.bar_net,
+            self.bar_vol,
+            self.bar_apm,
+        ):
+            right.addWidget(meter)
+
+        right.addSpacing(4)
+        right.addWidget(make_section_header("Dial Artwork", "240×204 · 128×32"))
+
+        art_row = QHBoxLayout()
+        art_row.setSpacing(14)
+
+        # Dial screensaver bezel preview (scaled cleanly to 168x143)
+        ss_bezel = QFrame()
+        ss_bezel.setObjectName("SurfacePanel")
+        ss_bezel.setFixedSize(176, 151)
+        ssb_lay = QVBoxLayout(ss_bezel)
+        ssb_lay.setContentsMargins(4, 4, 4, 4)
+        self.lbl_ss_preview = QLabel()
+        self.lbl_ss_preview.setFixedSize(168, 143)
+        self.lbl_ss_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_ss_preview.setStyleSheet("background-color: #101012; border: none;")
+        ssb_lay.addWidget(self.lbl_ss_preview)
+        art_row.addWidget(ss_bezel)
+
+        art_ctrls = QVBoxLayout()
+        art_ctrls.setSpacing(7)
+        ss_input_row = QHBoxLayout()
         self.txt_ss_img = QLineEdit(config.dock.screensaver_image)
-        btn_pick = QPushButton("Browse 240×204...")
+        self.txt_ss_img.setPlaceholderText("240×204 image path")
+        self.txt_ss_img.textChanged.connect(self._update_ss_preview)
+        btn_pick = QPushButton("Browse")
         btn_pick.clicked.connect(self._browse_ss)
-        btn_up = QPushButton("Upload Image")
+        ss_input_row.addWidget(self.txt_ss_img, 1)
+        ss_input_row.addWidget(btn_pick)
+        art_ctrls.addLayout(ss_input_row)
+
+        ss_btn_row = QHBoxLayout()
+        btn_up = QPushButton("Upload Dial")
         btn_up.clicked.connect(self._upload_ss)
-        btn_reset = QPushButton("Reset Default")
+        btn_reset = QPushButton("Reset")
         btn_reset.setProperty("class", "danger")
         btn_reset.clicked.connect(self._reset_ss)
-        img_row.addWidget(self.txt_ss_img, 1)
-        img_row.addWidget(btn_pick)
-        img_row.addWidget(btn_up)
-        img_row.addWidget(btn_reset)
+        ss_btn_row.addWidget(btn_up)
+        ss_btn_row.addWidget(btn_reset)
+        ss_btn_row.addStretch()
+        art_ctrls.addLayout(ss_btn_row)
+
+        art_ctrls.addWidget(make_hairline())
+
+        self.lbl_banner_preview = QLabel()
+        self.lbl_banner_preview.setFixedSize(216, 54)
+        self.lbl_banner_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.lbl_banner_preview.setStyleSheet(
+            "border: 1px solid #2a2a30; border-radius: 4px; background-color: #101012;"
+        )
+        art_ctrls.addWidget(self.lbl_banner_preview)
 
         banner_row = QHBoxLayout()
+        banner_row.setSpacing(6)
         self.cmb_banner_prof = QComboBox()
         for prof_idx in range(1, 6):
             self.cmb_banner_prof.addItem(f"P{prof_idx}", prof_idx)
         self.txt_banner = QLineEdit()
-        self.txt_banner.setPlaceholderText("Banner text or 128×32 image path")
+        self.txt_banner.setPlaceholderText("Banner text or image")
         self.txt_banner.textChanged.connect(self._update_banner_preview)
-        btn_ban_browse = QPushButton("Browse 128×32...")
+        btn_ban_browse = QPushButton("Browse")
         btn_ban_browse.clicked.connect(self._browse_banner)
-        btn_ban_up = QPushButton("Upload Banner")
+        btn_ban_up = QPushButton("Upload")
         btn_ban_up.clicked.connect(self._upload_banner)
         banner_row.addWidget(self.cmb_banner_prof)
         banner_row.addWidget(self.txt_banner, 1)
         banner_row.addWidget(btn_ban_browse)
         banner_row.addWidget(btn_ban_up)
+        art_ctrls.addLayout(banner_row)
 
-        self.lbl_banner_preview = QLabel()
-        self.lbl_banner_preview.setFixedSize(256, 64)
-        self.lbl_banner_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_banner_preview.setStyleSheet(
-            "border: 1px solid #2c3b54; border-radius: 6px; background: #0d131d;"
-        )
+        art_row.addLayout(art_ctrls, 1)
+        right.addLayout(art_row)
 
-        btn_apply_all = QPushButton("Apply && Save All Dock Settings")
-        btn_apply_all.setProperty("class", "primary")
-        btn_apply_all.clicked.connect(self._apply_dock_settings)
-
-        ssform.addRow("", self.chk_ss_en)
-        ssform.addRow("Screensaver Type:", self.cmb_ss_type)
-        ssform.addRow("Screensaver Delay:", self.spn_ss_delay)
-        ssform.addRow("", self.chk_to_en)
-        ssform.addRow("Turn Off Delay:", self.spn_to_delay)
-        ssform.addRow("Pixel Shift Time:", self.spn_pixel_shift)
-        ssform.addRow("", self.chk_disp_sync)
-        ssform.addRow("Display Brightness:", bright_row)
-        ssform.addRow("Screensaver Image:", img_row)
-        ssform.addRow("Profile Banner:", banner_row)
-        ssform.addRow("Banner Preview:", self.lbl_banner_preview)
-        ssform.addRow("", btn_apply_all)
-        root.addWidget(ss_box)
-
-        # Section 5: Custom Mode Host Actions
-        custom_box = QGroupBox("Custom Mode Dock Button Actions")
-        cact_form = QFormLayout(custom_box)
+        right.addSpacing(4)
+        right.addWidget(make_section_header("Custom Mode Actions"))
+        cact_form = QFormLayout()
+        cact_form.setHorizontalSpacing(14)
+        cact_form.setVerticalSpacing(7)
         self.cmb_dock_btn = QComboBox()
         for key, label in DOCK_BUTTON_LABELS:
             self.cmb_dock_btn.addItem(label, key)
@@ -303,28 +377,30 @@ class DockTab(QWidget):
         ]:
             self.cmb_dock_action.addItem(label, key)
 
+        val_row = QHBoxLayout()
         self.txt_dock_action_val = QLineEdit()
-        self.txt_dock_action_val.setPlaceholderText(
-            "e.g. play-pause, mute, kitty, 2, or https://..."
-        )
-        btn_save_act = QPushButton("Save Custom Mode Action")
-        btn_save_act.setProperty("class", "primary")
+        self.txt_dock_action_val.setPlaceholderText("play-pause, mute, kitty, 2, or URL")
+        btn_save_act = QPushButton("Save")
         btn_save_act.clicked.connect(self._save_dock_action)
+        val_row.addWidget(self.txt_dock_action_val, 1)
+        val_row.addWidget(btn_save_act)
 
-        cact_form.addRow("Dock Control:", self.cmb_dock_btn)
-        cact_form.addRow("Linux PC Action:", self.cmb_dock_action)
-        cact_form.addRow("Action Value:", self.txt_dock_action_val)
-        cact_form.addRow("", btn_save_act)
-        root.addWidget(custom_box)
+        cact_form.addRow(_fl("Control"), self.cmb_dock_btn)
+        cact_form.addRow(_fl("Action"), self.cmb_dock_action)
+        cact_form.addRow(_fl("Value"), val_row)
+        right.addLayout(cact_form)
+        right.addStretch()
 
-        self.lbl_status = QLabel("")
-        root.addWidget(self.lbl_status)
-        root.addStretch()
+        cols.addLayout(left, 10)
+        cols.addWidget(make_vhairline())
+        cols.addLayout(right, 11)
+        root.addLayout(cols, 1)
 
         scroll.setWidget(container)
         outer.addWidget(scroll)
         self._load_selected_dock_action()
         self._update_banner_preview()
+        self._update_ss_preview()
 
     def on_profile_changed(self, profile: int) -> None:
         self._load_selected_dock_action()
@@ -340,23 +416,23 @@ class DockTab(QWidget):
             chk.blockSignals(True)
             chk.setChecked(True)
             chk.blockSignals(False)
-            self.lbl_status.setText("At least one Media Dock app must stay enabled")
+            self.lbl_status.setText("at least one dial app must stay enabled")
 
     def _refresh_color_button(self) -> None:
-        col = QColor(self._menu_color)
-        lum = 0.299 * col.red() + 0.587 * col.green() + 0.114 * col.blue()
-        fg = "#0f172a" if lum > 150 else "#f8fafc"
+        mono = '"JetBrains Mono", "DejaVu Sans Mono", monospace'
         self.btn_menu_color.setText(self._menu_color)
         self.btn_menu_color.setStyleSheet(
-            f"background-color: {self._menu_color}; color: {fg}; font-weight: 600;"
+            f"background-color: {self._menu_color}; color: {text_on_color(self._menu_color)}; "
+            f"border: 1px solid #3a3a42; font-family: {mono}; font-weight: 600;"
         )
 
     def _pick_menu_color(self) -> None:
-        chosen = QColorDialog.getColor(QColor(self._menu_color), self, "Select Dock Accent Color")
+        chosen = QColorDialog.getColor(QColor(self._menu_color), self, "Select Dial Accent Color")
         if chosen.isValid():
             self._menu_color = chosen.name()
             self._refresh_color_button()
             self._update_banner_preview()
+            self._update_ss_preview()
 
     def _on_disp_sync_toggled(self, synced: bool) -> None:
         self.sld_disp_bright.setEnabled(not synced)
@@ -381,8 +457,27 @@ class DockTab(QWidget):
         self._save_cfg()
         self._send({"cmd": "reload_config"})
         self.lbl_status.setText(
-            f"Saved Custom Mode action for {self.cmb_dock_btn.currentText()} (Profile {self._config.active_profile})"
+            f"saved custom action: {key} (profile {self._config.active_profile})"
         )
+
+    def _update_ss_preview(self) -> None:
+        raw = self.txt_ss_img.text().strip()
+        if raw and Path(raw).is_file():
+            try:
+                with Image.open(raw) as opened:
+                    img = opened.convert("RGB").resize(
+                        DOCK_SCREENSAVER_SIZE, Image.Resampling.LANCZOS
+                    )
+                pix = pil_to_pixmap(img).scaled(168, 143, Qt.AspectRatioMode.KeepAspectRatio)
+                self.lbl_ss_preview.setPixmap(pix)
+                return
+            except OSError:
+                self.lbl_ss_preview.setPixmap(
+                    _render_screensaver_pixmap(self._menu_color, "invalid")
+                )
+                return
+        ss_type = str(self.cmb_ss_type.currentData() or "digital_clock")
+        self.lbl_ss_preview.setPixmap(_render_screensaver_pixmap(self._menu_color, ss_type))
 
     def _update_banner_preview(self) -> None:
         raw = self.txt_banner.text().strip()
@@ -395,7 +490,7 @@ class DockTab(QWidget):
         else:
             label = raw or f"PROFILE {self.cmb_banner_prof.currentData() or 1}"
             img = render_banner_image(label, accent_color=parse_hex_color(self._menu_color))
-        pix = _pil_to_pixmap(img).scaled(256, 64, Qt.AspectRatioMode.KeepAspectRatio)
+        pix = pil_to_pixmap(img).scaled(216, 54, Qt.AspectRatioMode.KeepAspectRatio)
         self.lbl_banner_preview.setPixmap(pix)
 
     def apply_telemetry(self, resp: dict[str, Any]) -> None:
@@ -406,34 +501,27 @@ class DockTab(QWidget):
 
         cpu = int(t.get("cpu_pct", 0))
         cpu_t = int(t.get("cpu_temp_c", 0))
-        self.bar_cpu.setValue(cpu)
-        self.bar_cpu.setFormat(f"{cpu}% ({cpu_t} °C)" if cpu_t else f"{cpu}%")
+        self.bar_cpu.set_reading(cpu, f"{cpu}%  {cpu_t}°C" if cpu_t else f"{cpu}%")
 
         gpu = int(t.get("gpu_pct", 0))
         gpu_t = int(t.get("gpu_temp_c", 0))
-        self.bar_gpu.setValue(gpu)
-        self.bar_gpu.setFormat(f"{gpu}% ({gpu_t} °C)" if gpu_t else f"{gpu}%")
+        self.bar_gpu.set_reading(gpu, f"{gpu}%  {gpu_t}°C" if gpu_t else f"{gpu}%")
 
         ram = int(t.get("ram_pct", 0))
-        self.bar_ram.setValue(ram)
-        self.bar_ram.setFormat(f"{ram}%")
+        self.bar_ram.set_reading(ram, f"{ram}%")
 
         disk = int(t.get("disk_pct", 0))
-        self.bar_disk.setValue(disk)
-        self.bar_disk.setFormat(f"{disk}%")
+        self.bar_disk.set_reading(disk, f"{disk}%")
 
         net = int(t.get("net_pct", 0))
-        self.bar_net.setValue(net)
-        self.bar_net.setFormat(f"{net}%")
+        self.bar_net.set_reading(net, f"{net}%")
 
         vol = int(t.get("volume_pct", 0))
         muted = bool(t.get("muted", False))
-        self.bar_vol.setValue(0 if muted else vol)
-        self.bar_vol.setFormat("Muted" if muted else f"{vol}%")
+        self.bar_vol.set_reading(0 if muted else vol, "muted" if muted else f"{vol}%")
 
         kpm = max(0, min(999, int(t.get("kpm", 0))))
-        self.bar_apm.setValue(kpm)
-        self.bar_apm.setFormat(f"{kpm} KPM")
+        self.bar_apm.set_reading(kpm, f"{kpm} KPM")
 
     def refresh_telemetry(self) -> None:
         resp = self._send({"cmd": "telemetry"})
@@ -443,7 +531,7 @@ class DockTab(QWidget):
     def sync_from_hardware(self) -> None:
         resp = self._send({"cmd": "get_dock_settings"})
         if not resp.get("ok"):
-            self.lbl_status.setText(f"Hardware sync skipped: {resp.get('error')}")
+            self.lbl_status.setText(f"sync skipped: {resp.get('error')}")
             return
         d = resp.get("dock", {})
         menus = d.get("menus", {})
@@ -456,6 +544,7 @@ class DockTab(QWidget):
             self._menu_color = str(d["menu_color"])
             self._refresh_color_button()
             self._update_banner_preview()
+            self._update_ss_preview()
         self.chk_digital.setChecked(bool(d.get("is_digital_clock", True)))
         self.chk_12hr.setChecked(bool(d.get("is_12hr", False)))
         self.chk_ss_en.setChecked(bool(d.get("screensaver_enabled", True)))
@@ -474,7 +563,7 @@ class DockTab(QWidget):
             self.chk_push.setChecked(bool(d["push_telemetry"]))
         menu_name = str(d.get("menu_name", "idle")).replace("_", " ").title()
         self.lbl_active_app.setText(f"{menu_name} ({d.get('menu_index', 0)})")
-        self.lbl_status.setText("Synced settings from Media Dock")
+        self.lbl_status.setText("synced from hardware")
 
     def _sync_clock(self) -> None:
         self._config.dock.is_digital_clock = self.chk_digital.isChecked()
@@ -487,7 +576,7 @@ class DockTab(QWidget):
                 "is_12hr": self._config.dock.is_12hr,
             }
         )
-        self.lbl_status.setText("Clock synced" if resp.get("ok") else f"Error: {resp.get('error')}")
+        self.lbl_status.setText("clock synced" if resp.get("ok") else f"error: {resp.get('error')}")
 
     def _browse_ss(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -499,19 +588,19 @@ class DockTab(QWidget):
     def _upload_ss(self) -> None:
         path = self.txt_ss_img.text().strip()
         if not path:
-            self.lbl_status.setText("Pick an image file first")
+            self.lbl_status.setText("pick an image file first")
             return
         self._config.dock.screensaver_image = path
         self._save_cfg()
         resp = self._send({"cmd": "upload_screensaver", "image_path": path})
         self.lbl_status.setText(
-            "Screensaver uploaded" if resp.get("ok") else f"Error: {resp.get('error')}"
+            "screensaver uploaded" if resp.get("ok") else f"error: {resp.get('error')}"
         )
 
     def _reset_ss(self) -> None:
         resp = self._send({"cmd": "reset_dock_screensaver", "mask": 1})
         self.lbl_status.setText(
-            "Screensaver reset to default" if resp.get("ok") else f"Error: {resp.get('error')}"
+            "screensaver reset" if resp.get("ok") else f"error: {resp.get('error')}"
         )
 
     def _browse_banner(self) -> None:
@@ -524,7 +613,7 @@ class DockTab(QWidget):
     def _upload_banner(self) -> None:
         raw = self.txt_banner.text().strip()
         if not raw:
-            self.lbl_status.setText("Enter banner text or choose an image path")
+            self.lbl_status.setText("enter banner text or choose an image path")
             return
         prof = int(self.cmb_banner_prof.currentData())
         req: dict[str, Any] = {
@@ -538,9 +627,9 @@ class DockTab(QWidget):
             req["text"] = raw
         resp = self._send(req)
         self.lbl_status.setText(
-            f"Banner uploaded to Profile {prof}"
+            f"banner uploaded to profile {prof}"
             if resp.get("ok")
-            else f"Error: {resp.get('error')}"
+            else f"error: {resp.get('error')}"
         )
 
     def _apply_dock_settings(self) -> None:
@@ -581,5 +670,5 @@ class DockTab(QWidget):
             }
         )
         self.lbl_status.setText(
-            "All Media Dock settings applied" if resp.get("ok") else f"Error: {resp.get('error')}"
+            "settings saved to dock" if resp.get("ok") else f"error: {resp.get('error')}"
         )

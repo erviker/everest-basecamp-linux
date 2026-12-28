@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from everest_basecamp.cli.main import build_parser
-from everest_basecamp.config.store import AppConfig, load_config, save_config
+from everest_basecamp.config.store import AppConfig, DisplayKeyConfig, load_config, save_config
 from everest_basecamp.daemon.service import EverestDaemon
 from everest_basecamp.protocol.device import SubDeviceInfo
 
@@ -42,9 +42,23 @@ class _FakeDevice:
 def test_config_game_mode_roundtrip(tmp_path: Path) -> None:
     cfg_path = tmp_path / "config.json"
     cfg = AppConfig(game_mode=True)
+    cfg.get_profile(1).display_keys["1"] = DisplayKeyConfig(
+        text="MIC",
+        bg_color="#181314",
+        fg_color="#f3ecec",
+        accent_color="#dc4c4c",
+        badge_style="split",
+        icon="mic",
+        action_type="command",
+        action_value="pw-cli",
+    )
     save_config(cfg, cfg_path)
     loaded = load_config(cfg_path)
     assert loaded.game_mode is True
+    dk = loaded.get_profile(1).display_keys["1"]
+    assert dk.badge_style == "split"
+    assert dk.icon == "mic"
+    assert dk.bg_color == "#181314"
 
 
 def test_daemon_new_ipc_commands(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -131,3 +145,95 @@ def test_gui_navigation_and_profile_reload(tmp_path: Path, monkeypatch: pytest.M
     assert win.dashboard_tab.bar_cpu.value() == 42
     assert win.dashboard_tab.bar_apm.value() == 180
     win.close()
+    win.deleteLater()
+    _app.processEvents()
+
+
+def test_display_keys_presets_and_hints(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+
+    pytest.importorskip("PySide6")
+    from PySide6.QtWidgets import QApplication
+    from everest_basecamp.gui.display_keys_tab import DisplayKeysTab, format_action_summary
+
+    _app = QApplication.instance() or QApplication([])
+    cfg = AppConfig()
+    tab = DisplayKeysTab(cfg, lambda _req: {"ok": True}, lambda: None)
+
+    tab.apply_preset("#0d1117", "#e6edf3", "#38bdf8", "Obsidian")
+    dk = cfg.get_profile(1).display_keys["1"]
+    assert dk.bg_color == "#0d1117"
+    assert dk.fg_color == "#e6edf3"
+    assert dk.accent_color == "#38bdf8"
+
+    lock_idx = tab.cmb_action_type.findData("lock")
+    tab.cmb_action_type.setCurrentIndex(lock_idx)
+    assert tab.txt_action_val.isEnabled() is False
+    assert "no value" in tab.lbl_action_hint.text().lower()
+
+    media_idx = tab.cmb_action_type.findData("media")
+    tab.cmb_action_type.setCurrentIndex(media_idx)
+    assert tab.txt_action_val.isEnabled() is True
+    assert "playerctl" in tab.lbl_action_hint.text().lower()
+
+    assert format_action_summary(DisplayKeyConfig(action_type="none")) == "unassigned"
+    assert format_action_summary(DisplayKeyConfig(action_type="lock")) == "lock"
+    assert (
+        format_action_summary(DisplayKeyConfig(action_type="media", action_value="play-pause"))
+        == "play-pause"
+    )
+    tab.close()
+
+
+def test_keys_tab_filtering_and_macro_helpers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+
+    pytest.importorskip("PySide6")
+    from PySide6.QtWidgets import QApplication
+    from everest_basecamp.data import load_keymap
+    from everest_basecamp.gui.keys_tab import (
+        ActionEntry,
+        KeysTab,
+        filter_actions,
+        text_to_macro_steps,
+    )
+
+    _app = QApplication.instance() or QApplication([])
+    keymap = load_keymap("iso_no")
+    sample = [
+        ActionEntry("media", "Media: Mute", "key", 184),
+        ActionEntry("keys", "A", "target_key", 31),
+        ActionEntry("profile", "Profile: Profile 2", "key", 161),
+    ]
+    assert [e.label for e in filter_actions(sample, "media", "")] == ["Media: Mute"]
+    assert [e.label for e in filter_actions(sample, "all", "prof")] == ["Profile: Profile 2"]
+
+    expanded = text_to_macro_steps("Ab", keymap, delay_ms=15)
+    # Uppercase 'A' wraps with Left Shift down/up (4 steps) + 'b' down/up (2 steps)
+    assert len(expanded) == 6
+    assert expanded[0][2] == 1  # Shift down
+    assert expanded[3][2] == 2  # Shift up
+    assert all(step[3] == 15 for step in expanded)
+
+    tab = KeysTab("iso_no", lambda _req: {"ok": True})
+    tab.set_action_category("media")
+    assert tab.lst_actions.count() > 0
+    for chk in (tab.chk_ctrl, tab.chk_shift, tab.chk_alt, tab.chk_win):
+        assert chk.isEnabled() is False
+
+    tab._append_step(31, "A", 1, 20)
+    tab._append_step(32, "B", 1, 40)
+    tab.lst_steps.setCurrentRow(1)
+    tab.move_step(-1)
+    assert tab._macro_names == ["B", "A"]
+
+    tab.spn_delay.setValue(55)
+    tab.lst_steps.setCurrentRow(0)
+    tab.apply_delay_to_steps()
+    assert tab._macro_steps[0]["delay_ms"] == 55
+    assert "2 steps" in tab.lbl_macro_stats.text()
+    tab.close()

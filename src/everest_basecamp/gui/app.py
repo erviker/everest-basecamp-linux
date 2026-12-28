@@ -1,4 +1,4 @@
-"""Main PySide6 hardware control center window, system tray icon, and IPC bridge."""
+"""Main PySide6 hardware utility window, system tray icon, and IPC bridge."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QSize, Qt, QTimer
-from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
+from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPaintEvent, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -27,259 +27,37 @@ from PySide6.QtWidgets import (
 
 from ..config.store import load_config, save_config
 from ..daemon.service import send_ipc_request
+from .ai_dialog import AiAssistantDialog
 from .dashboard_tab import DashboardTab
 from .display_keys_tab import DisplayKeysTab
 from .dock_tab import DockTab
 from .keys_tab import KeysTab
 from .lighting_tab import LightingTab
+from .theme import STATUS_ONLINE, TEXT_MUTED, build_qss
 
-DARK_QSS = """
-* {
-    font-family: "Inter", "Noto Sans", "DejaVu Sans", sans-serif;
-}
-QMainWindow, QWidget {
-    background-color: #0b1018;
-    color: #e2e8f0;
-    font-size: 9.5pt;
-}
-QFrame#HeaderBar {
-    background-color: #0f1520;
-    border-bottom: 1px solid #1f2b3f;
-}
-QLabel#AppTitle {
-    font-size: 12.5pt;
-    font-weight: 700;
-    color: #f1f5f9;
-    letter-spacing: 0.3px;
-}
-QLabel#AppSubtitle {
-    font-size: 8.5pt;
-    color: #64748b;
-}
-QLabel#BadgeOnline {
-    background-color: rgba(16, 185, 129, 0.16);
-    color: #34d399;
-    border: 1px solid rgba(52, 211, 153, 0.45);
-    border-radius: 10px;
-    padding: 3px 10px;
-    font-size: 8.5pt;
-    font-weight: 600;
-}
-QLabel#BadgeOffline {
-    background-color: rgba(244, 63, 94, 0.16);
-    color: #fb7185;
-    border: 1px solid rgba(251, 113, 133, 0.45);
-    border-radius: 10px;
-    padding: 3px 10px;
-    font-size: 8.5pt;
-    font-weight: 600;
-}
-QLabel#BadgeDock {
-    background-color: rgba(56, 189, 248, 0.14);
-    color: #38bdf8;
-    border: 1px solid rgba(56, 189, 248, 0.38);
-    border-radius: 10px;
-    padding: 3px 10px;
-    font-size: 8.5pt;
-    font-weight: 600;
-}
-QListWidget#Sidebar {
-    background-color: #0f1520;
-    border: none;
-    border-right: 1px solid #1f2b3f;
-    padding: 12px 8px;
-    outline: none;
-}
-QListWidget#Sidebar::item {
-    color: #94a3b8;
-    padding: 10px 14px;
-    margin-bottom: 4px;
-    border-radius: 8px;
-    font-weight: 500;
-}
-QListWidget#Sidebar::item:hover {
-    background-color: #172030;
-    color: #e2e8f0;
-}
-QListWidget#Sidebar::item:selected {
-    background-color: #1a2940;
-    color: #38bdf8;
-    font-weight: 600;
-    border-left: 3px solid #38bdf8;
-}
-QGroupBox {
-    background-color: #131a26;
-    border: 1px solid #243146;
-    border-radius: 10px;
-    margin-top: 12px;
-    padding: 16px 14px 12px 14px;
-    font-weight: 600;
-    color: #f1f5f9;
-}
-QGroupBox::title {
-    subcontrol-origin: margin;
-    subcontrol-position: top left;
-    left: 14px;
-    padding: 0 6px;
-    color: #38bdf8;
-    font-size: 9pt;
-    font-weight: 700;
-    letter-spacing: 0.4px;
-}
-QPushButton {
-    background-color: #1b2434;
-    border: 1px solid #2c3b54;
-    border-radius: 7px;
-    padding: 6px 13px;
-    color: #e2e8f0;
-    font-weight: 500;
-}
-QPushButton:hover {
-    background-color: #243146;
-    border-color: #38bdf8;
-}
-QPushButton:pressed {
-    background-color: #162030;
-}
-QPushButton:disabled {
-    background-color: #111824;
-    border-color: #1d2738;
-    color: #475569;
-}
-QPushButton[class="primary"] {
-    background-color: #0284c7;
-    border: 1px solid #38bdf8;
-    color: #f8fafc;
-    font-weight: 600;
-}
-QPushButton[class="primary"]:hover {
-    background-color: #0369a1;
-}
-QPushButton[class="danger"] {
-    background-color: #3b1c26;
-    border: 1px solid #9f1239;
-    color: #fda4af;
-}
-QPushButton[class="danger"]:hover {
-    background-color: #4c1d2e;
-    border-color: #fb7185;
-}
-QPushButton[class="pill"] {
-    background-color: #131c2b;
-    border: 1px solid #243146;
-    border-radius: 6px;
-    padding: 4px 10px;
-    min-width: 30px;
-    font-weight: 600;
-    color: #94a3b8;
-}
-QPushButton[class="pill"]:hover {
-    color: #f1f5f9;
-    border-color: #38bdf8;
-}
-QPushButton[class="pill"]:checked {
-    background-color: #0284c7;
-    border-color: #38bdf8;
-    color: #f8fafc;
-}
-QPushButton#GameModeBtn:checked {
-    background-color: rgba(245, 158, 11, 0.22);
-    border-color: #f59e0b;
-    color: #fbbf24;
-    font-weight: 600;
-}
-QComboBox, QLineEdit, QSpinBox, QListWidget {
-    background-color: #0d131d;
-    border: 1px solid #243146;
-    border-radius: 6px;
-    padding: 5px 8px;
-    color: #e2e8f0;
-}
-QComboBox:focus, QLineEdit:focus, QSpinBox:focus {
-    border-color: #38bdf8;
-}
-QComboBox::drop-down {
-    border: none;
-    padding-right: 6px;
-}
-QComboBox QAbstractItemView {
-    background-color: #131a26;
-    border: 1px solid #2c3b54;
-    selection-background-color: #1e3a5f;
-    color: #e2e8f0;
-}
-QSlider::groove:horizontal {
-    height: 6px;
-    background: #1f2b3f;
-    border-radius: 3px;
-}
-QSlider::sub-page:horizontal {
-    background: #38bdf8;
-    border-radius: 3px;
-}
-QSlider::handle:horizontal {
-    background: #f1f5f9;
-    border: 2px solid #38bdf8;
-    width: 14px;
-    margin: -5px 0;
-    border-radius: 8px;
-}
-QProgressBar {
-    background-color: #0d131d;
-    border: 1px solid #243146;
-    border-radius: 6px;
-    height: 16px;
-    text-align: center;
-    font-size: 8pt;
-    font-weight: 600;
-    color: #f1f5f9;
-}
-QProgressBar::chunk {
-    background-color: #0ea5e9;
-    border-radius: 5px;
-}
-QCheckBox {
-    spacing: 8px;
-    color: #cbd5e1;
-}
-QCheckBox::indicator {
-    width: 16px;
-    height: 16px;
-    border-radius: 4px;
-    border: 1px solid #334155;
-    background-color: #0d131d;
-}
-QCheckBox::indicator:checked {
-    background-color: #0284c7;
-    border-color: #38bdf8;
-}
-QScrollArea {
-    border: none;
-    background-color: transparent;
-}
-QScrollBar:vertical {
-    background: #0b1018;
-    width: 8px;
-    margin: 0;
-}
-QScrollBar::handle:vertical {
-    background: #243146;
-    min-height: 24px;
-    border-radius: 4px;
-}
-QScrollBar::handle:vertical:hover {
-    background: #38bdf8;
-}
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
-    height: 0;
-}
-QStatusBar {
-    background-color: #0f1520;
-    border-top: 1px solid #1f2b3f;
-    color: #94a3b8;
-    font-size: 8.5pt;
-}
-"""
+DARK_QSS = build_qss()
+
+
+class _StatusDot(QWidget):
+    """Minimal 7 px solid hardware connection indicator dot."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setFixedSize(10, 10)
+        self._online = False
+
+    def set_online(self, online: bool) -> None:
+        if self._online != online:
+            self._online = online
+            self.update()
+
+    def paintEvent(self, event: QPaintEvent) -> None:
+        del event
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(STATUS_ONLINE if self._online else TEXT_MUTED))
+        painter.drawEllipse(1, 1, 8, 8)
 
 
 def _load_app_icon() -> QIcon:
@@ -292,9 +70,9 @@ def _load_app_icon() -> QIcon:
     pix.fill(QColor(0, 0, 0, 0))
     painter = QPainter(pix)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    painter.setBrush(QColor("#0ea5e9"))
-    painter.setPen(QColor("#e0f2fe"))
-    painter.drawRoundedRect(6, 6, 52, 52, 12, 12)
+    painter.setBrush(QColor("#1a1a1e"))
+    painter.setPen(QColor("#d97724"))
+    painter.drawRoundedRect(6, 14, 52, 36, 6, 6)
     painter.end()
     return QIcon(pix)
 
@@ -304,9 +82,9 @@ class MainWindow(QMainWindow):
 
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("Everest Base Camp for Linux")
-        self.resize(1180, 780)
-        self.setMinimumSize(980, 660)
+        self.setWindowTitle("Everest Base Camp")
+        self.resize(1180, 760)
+        self.setMinimumSize(1020, 680)
         app_icon = _load_app_icon()
         self.setWindowIcon(app_icon)
         self.config = load_config()
@@ -316,53 +94,71 @@ class MainWindow(QMainWindow):
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
-        # Top header bar
+        # Slim 44 px top utility bar
         header = QFrame()
         header.setObjectName("HeaderBar")
-        header.setFixedHeight(60)
+        header.setFixedHeight(44)
         hlay = QHBoxLayout(header)
-        hlay.setContentsMargins(16, 8, 16, 8)
-        hlay.setSpacing(12)
+        hlay.setContentsMargins(14, 0, 14, 0)
+        hlay.setSpacing(10)
 
         logo_lbl = QLabel()
-        logo_lbl.setPixmap(app_icon.pixmap(QSize(32, 32)))
+        logo_lbl.setPixmap(app_icon.pixmap(QSize(22, 22)))
+        logo_lbl.setStyleSheet("background-color: transparent;")
         hlay.addWidget(logo_lbl)
 
-        title_col = QVBoxLayout()
-        title_col.setSpacing(0)
         lbl_title = QLabel("Everest Base Camp")
         lbl_title.setObjectName("AppTitle")
-        lbl_sub = QLabel("Mountain Everest Max · Linux")
-        lbl_sub.setObjectName("AppSubtitle")
-        title_col.addWidget(lbl_title)
-        title_col.addWidget(lbl_sub)
-        hlay.addLayout(title_col)
+        lbl_title.setStyleSheet("background-color: transparent;")
+        hlay.addWidget(lbl_title)
 
-        hlay.addSpacing(12)
-        self.lbl_conn_badge = QLabel("Checking...")
-        self.lbl_conn_badge.setObjectName("BadgeOffline")
-        hlay.addWidget(self.lbl_conn_badge)
+        sep = QFrame()
+        sep.setObjectName("VHairline")
+        sep.setFixedHeight(16)
+        hlay.addSpacing(4)
+        hlay.addWidget(sep)
+        hlay.addSpacing(4)
 
-        self.lbl_dock_badge = QLabel("Dock: Idle")
-        self.lbl_dock_badge.setObjectName("BadgeDock")
-        hlay.addWidget(self.lbl_dock_badge)
+        self._conn_dot = _StatusDot()
+        self._conn_dot.setStyleSheet("background-color: transparent;")
+        hlay.addWidget(self._conn_dot)
+
+        self.lbl_conn_status = QLabel("checking")
+        self.lbl_conn_status.setObjectName("HeaderStatus")
+        hlay.addWidget(self.lbl_conn_status)
 
         hlay.addStretch()
 
-        hlay.addWidget(QLabel("Profile:"))
+        lbl_prof = QLabel("PROFILE")
+        lbl_prof.setObjectName("NavFooterTitle")
+        hlay.addWidget(lbl_prof)
+
+        seg_wrap = QHBoxLayout()
+        seg_wrap.setSpacing(0)
         self._profile_group = QButtonGroup(self)
         self._profile_group.setExclusive(True)
         self._profile_btns: dict[int, QPushButton] = {}
         for i in range(1, 6):
-            btn = QPushButton(f"P{i}")
+            btn = QPushButton(str(i))
             btn.setCheckable(True)
-            btn.setProperty("class", "pill")
+            btn.setProperty("class", "seg")
+            if i == 1:
+                btn.setProperty("segPos", "first")
+            elif i == 5:
+                btn.setProperty("segPos", "last")
             if i == self.config.active_profile:
                 btn.setChecked(True)
             btn.clicked.connect(lambda _c=False, idx=i: self.switch_profile(idx))
             self._profile_group.addButton(btn, i)
             self._profile_btns[i] = btn
-            hlay.addWidget(btn)
+            seg_wrap.addWidget(btn)
+        hlay.addLayout(seg_wrap)
+
+        hlay.addSpacing(8)
+        self.btn_ai_hooks = QPushButton("AI Hooks")
+        self.btn_ai_hooks.setProperty("class", "ghost")
+        self.btn_ai_hooks.clicked.connect(lambda: self.open_ai_dialog("auto"))
+        hlay.addWidget(self.btn_ai_hooks)
 
         hlay.addSpacing(6)
         self.btn_game_mode = QPushButton("Game Mode")
@@ -374,25 +170,52 @@ class MainWindow(QMainWindow):
 
         root.addWidget(header)
 
-        # Body: left sidebar + stacked page area
+        # Body: 172 px navigation rail + stacked page area
         body = QHBoxLayout()
         body.setContentsMargins(0, 0, 0, 0)
         body.setSpacing(0)
 
+        nav_rail = QFrame()
+        nav_rail.setObjectName("NavRail")
+        nav_rail.setFixedWidth(172)
+        nlay = QVBoxLayout(nav_rail)
+        nlay.setContentsMargins(0, 0, 0, 0)
+        nlay.setSpacing(0)
+
         self.sidebar = QListWidget()
         self.sidebar.setObjectName("Sidebar")
-        self.sidebar.setFixedWidth(205)
         self.sidebar.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         for label in [
-            "Dashboard",
-            "Lighting & RGB",
+            "Overview",
+            "Lighting",
             "Keys & Macros",
-            "Display Keys (D1-D4)",
+            "Display Keys",
             "Media Dock",
         ]:
             item = QListWidgetItem(label)
-            item.setSizeHint(QSize(180, 40))
+            item.setSizeHint(QSize(170, 34))
             self.sidebar.addItem(item)
+        nlay.addWidget(self.sidebar, 1)
+
+        footer = QFrame()
+        footer.setObjectName("NavFooter")
+        flay = QVBoxLayout(footer)
+        flay.setContentsMargins(14, 10, 14, 12)
+        flay.setSpacing(3)
+        ft_dock = QLabel("DIAL APP")
+        ft_dock.setObjectName("NavFooterTitle")
+        self.lbl_footer_dock = QLabel("Idle")
+        self.lbl_footer_dock.setObjectName("NavFooterValue")
+        ft_mod = QLabel("MODULES")
+        ft_mod.setObjectName("NavFooterTitle")
+        self.lbl_footer_modules = QLabel("No modules")
+        self.lbl_footer_modules.setObjectName("NavFooterValue")
+        flay.addWidget(ft_dock)
+        flay.addWidget(self.lbl_footer_dock)
+        flay.addSpacing(6)
+        flay.addWidget(ft_mod)
+        flay.addWidget(self.lbl_footer_modules)
+        nlay.addWidget(footer)
 
         self.pages = QStackedWidget()
         self.dashboard_tab = DashboardTab(
@@ -404,7 +227,9 @@ class MainWindow(QMainWindow):
             on_profile_change=self.switch_profile,
         )
         self.lighting_tab = LightingTab(self.config, self._send_request, self._save_cfg)
-        self.keys_tab = KeysTab(self.config.layout, self._send_request)
+        self.keys_tab = KeysTab(
+            self.config.layout, self._send_request, on_open_ai=self.open_ai_dialog
+        )
         self.display_keys_tab = DisplayKeysTab(self.config, self._send_request, self._save_cfg)
         self.dock_tab = DockTab(self.config, self._send_request, self._save_cfg)
 
@@ -420,7 +245,7 @@ class MainWindow(QMainWindow):
         self.sidebar.currentRowChanged.connect(self.pages.setCurrentIndex)
         self.sidebar.setCurrentRow(0)
 
-        body.addWidget(self.sidebar)
+        body.addWidget(nav_rail)
         body.addWidget(self.pages, 1)
         root.addLayout(body, 1)
         self.setCentralWidget(central)
@@ -434,7 +259,7 @@ class MainWindow(QMainWindow):
         tray_menu.addAction(act_show)
         tray_menu.addSeparator()
         for i in range(1, 6):
-            act_p = QAction(f"Switch to Profile {i}", self)
+            act_p = QAction(f"Profile {i}", self)
             act_p.triggered.connect(lambda _c=False, idx=i: self.switch_profile(idx))
             tray_menu.addAction(act_p)
         tray_menu.addSeparator()
@@ -442,7 +267,7 @@ class MainWindow(QMainWindow):
         act_quit.triggered.connect(QApplication.quit)
         tray_menu.addAction(act_quit)
         self._tray.setContextMenu(tray_menu)
-        self._tray.setToolTip("Everest Base Camp Linux")
+        self._tray.setToolTip("Everest Base Camp")
         self._tray.show()
 
         self._timer = QTimer(self)
@@ -459,22 +284,25 @@ class MainWindow(QMainWindow):
         except OSError as exc:
             return {"ok": False, "error": f"Daemon unreachable: {exc}"}
 
-    def _update_conn_badge(self, connected: bool, label: str | None = None) -> None:
-        new_name = "BadgeOnline" if connected else "BadgeOffline"
-        text = label or ("Connected" if connected else "Disconnected")
-        if self.lbl_conn_badge.objectName() != new_name:
-            self.lbl_conn_badge.setObjectName(new_name)
-            self.lbl_conn_badge.style().unpolish(self.lbl_conn_badge)
-            self.lbl_conn_badge.style().polish(self.lbl_conn_badge)
-        self.lbl_conn_badge.setText(text)
+    def _update_conn_status(self, connected: bool, label: str) -> None:
+        self._conn_dot.set_online(connected)
+        self.lbl_conn_status.setText(label)
+
+    def _update_modules_footer(self, info: dict[str, Any]) -> None:
+        parts: list[str] = []
+        if info.get("numpad_connected"):
+            parts.append("NP")
+        if info.get("dock_connected"):
+            parts.append("Dock")
+        self.lbl_footer_modules.setText(" · ".join(parts) if parts else "TKL only")
 
     def _poll_status(self) -> None:
         resp = self._send_request({"cmd": "telemetry"})
         if not resp.get("ok"):
-            self._update_conn_badge(False, "Daemon Offline")
+            self._update_conn_status(False, "daemon offline")
             return
         menu_name = str(resp.get("dock_menu_name", "idle")).replace("_", " ").title()
-        self.lbl_dock_badge.setText(f"Dock: {menu_name}")
+        self.lbl_footer_dock.setText(menu_name)
         t = resp.get("telemetry", {})
         self.dashboard_tab.update_telemetry(t)
         self.dock_tab.apply_telemetry(resp)
@@ -483,9 +311,11 @@ class MainWindow(QMainWindow):
         info_resp = self.dashboard_tab.refresh()
         if info_resp.get("ok"):
             info = info_resp.get("info", {})
-            self._update_conn_badge(True, f"Connected · {info.get('fw_version', '')}".rstrip(" ·"))
+            fw = str(info.get("fw_version", "")).strip()
+            self._update_conn_status(True, f"3282:0001  fw {fw}" if fw else "3282:0001")
             menu_name = str(info.get("dock_menu_name", "idle")).replace("_", " ").title()
-            self.lbl_dock_badge.setText(f"Dock: {menu_name}")
+            self.lbl_footer_dock.setText(menu_name)
+            self._update_modules_footer(info)
             prof = int(info.get("current_profile") or self.config.active_profile)
             if prof in self._profile_btns:
                 self._profile_btns[prof].blockSignals(True)
@@ -498,7 +328,7 @@ class MainWindow(QMainWindow):
                 self.btn_game_mode.blockSignals(False)
                 self.dashboard_tab.set_game_mode_ui(gm)
         else:
-            self._update_conn_badge(False, "Disconnected")
+            self._update_conn_status(False, "disconnected")
         self.dock_tab.sync_from_hardware()
 
     def switch_profile(self, profile: int) -> None:
@@ -515,9 +345,9 @@ class MainWindow(QMainWindow):
             self.display_keys_tab.on_profile_changed(profile)
             self.dock_tab.on_profile_changed(profile)
             self.dashboard_tab.refresh()
-            self.statusBar().showMessage(f"Switched to Profile {profile}", 4000)
+            self.statusBar().showMessage(f"profile {profile}", 4000)
         else:
-            self.statusBar().showMessage(f"Profile switch failed: {resp.get('error')}", 5000)
+            self.statusBar().showMessage(f"profile switch failed: {resp.get('error')}", 5000)
 
     def _toggle_game_mode(self) -> None:
         self.set_game_mode(self.btn_game_mode.isChecked())
@@ -531,27 +361,64 @@ class MainWindow(QMainWindow):
             self.btn_game_mode.setChecked(enabled)
             self.btn_game_mode.blockSignals(False)
             self.dashboard_tab.set_game_mode_ui(enabled)
-            state_txt = "enabled" if enabled else "disabled"
-            self.statusBar().showMessage(f"Game Mode {state_txt}", 3000)
+            self.statusBar().showMessage("game mode on" if enabled else "game mode off", 3000)
         else:
             self.btn_game_mode.blockSignals(True)
             self.btn_game_mode.setChecked(not enabled)
             self.btn_game_mode.blockSignals(False)
-            self.statusBar().showMessage(f"Game Mode failed: {resp.get('error')}", 5000)
+            self.statusBar().showMessage(f"game mode failed: {resp.get('error')}", 5000)
+
+    def open_ai_dialog(self, initial_task: str = "auto") -> None:
+        dlg = AiAssistantDialog(
+            config=self.config,
+            send_request=self._send_request,
+            save_cfg=self._save_cfg,
+            initial_task=initial_task,
+            on_macro_loaded=self._on_ai_macro_loaded,
+            on_plan_applied=self._on_ai_plan_applied,
+            parent=self,
+        )
+        dlg.exec()
+
+    def _on_ai_macro_loaded(self, plan: Any) -> None:
+        self.sidebar.setCurrentRow(2)
+        self.keys_tab.load_macro_plan(plan)
+
+    def _on_ai_plan_applied(self) -> None:
+        prof = self.config.active_profile
+        self.lighting_tab.on_profile_changed(prof)
+        self.display_keys_tab.on_profile_changed(prof)
+        self.dock_tab.on_profile_changed(prof)
+        self.lighting_tab.set_keyboard_layout(self.config.layout)
+        self.keys_tab.set_keyboard_layout(self.config.layout)
+        if prof in self._profile_btns:
+            self._profile_btns[prof].blockSignals(True)
+            self._profile_btns[prof].setChecked(True)
+            self._profile_btns[prof].blockSignals(False)
+        self.btn_game_mode.blockSignals(True)
+        self.btn_game_mode.setChecked(self.config.game_mode)
+        self.btn_game_mode.blockSignals(False)
+        self.dashboard_tab.set_game_mode_ui(self.config.game_mode)
+        self.statusBar().showMessage("AI plan applied", 4000)
+
+    def closeEvent(self, event: Any) -> None:  # noqa: N802
+        self._timer.stop()
+        self._tray.hide()
+        super().closeEvent(event)
 
     def _on_layout_change(self, layout: str) -> None:
         self.config.layout = layout
         self._save_cfg()
         self.lighting_tab.set_keyboard_layout(layout)
         self.keys_tab.set_keyboard_layout(layout)
-        self.statusBar().showMessage(f"Layout set to {layout}", 3000)
+        self.statusBar().showMessage(f"keymap {layout}", 3000)
 
 
 def run_gui(smoke_test: bool = False) -> int:
     """Launch the Qt 6 GUI (or perform an offscreen smoke test)."""
     app = QApplication.instance() or QApplication(sys.argv)
     if isinstance(app, QApplication):
-        app.setStyleSheet(DARK_QSS)
+        app.setStyleSheet(build_qss())
         app.setApplicationName("everest-basecamp")
     win = MainWindow()
     if smoke_test:

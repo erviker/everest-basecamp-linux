@@ -2,10 +2,47 @@
 
 from __future__ import annotations
 
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Callable, Optional
 
 from PIL import Image, ImageDraw, ImageFont
+
+_CACHED_BOLD_FONT_PATH: Optional[str] = None
+_FONT_SEARCHED = False
+
+
+def _load_bold_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    global _CACHED_BOLD_FONT_PATH, _FONT_SEARCHED
+    if not _FONT_SEARCHED:
+        _FONT_SEARCHED = True
+        for candidate in (
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/dejavu/DejaVuSans-Bold.ttf",
+        ):
+            if Path(candidate).is_file():
+                _CACHED_BOLD_FONT_PATH = candidate
+                break
+        if _CACHED_BOLD_FONT_PATH is None and shutil.which("fc-match"):
+            try:
+                out = subprocess.check_output(
+                    ["fc-match", "-f", "%{file}", "DejaVu Sans:style=Bold"],
+                    text=True,
+                    timeout=1.5,
+                ).strip()
+                if out and Path(out).is_file():
+                    _CACHED_BOLD_FONT_PATH = out
+            except (OSError, subprocess.SubprocessError):
+                pass
+    if _CACHED_BOLD_FONT_PATH:
+        try:
+            return ImageFont.truetype(_CACHED_BOLD_FONT_PATH, size)
+        except OSError:
+            pass
+    return ImageFont.load_default()
+
 
 from .constants import (
     CMD_DISPLAY_KEY_PIC,
@@ -51,29 +88,346 @@ def load_image_rgb565_le(path: str | Path, size: tuple[int, int]) -> bytes:
         return image_to_rgb565_le(img, size)
 
 
+BADGE_STYLES: tuple[str, ...] = ("framed", "solid_bar", "minimal", "split")
+
+BADGE_ICONS: tuple[str, ...] = (
+    "",
+    "play",
+    "pause",
+    "next",
+    "prev",
+    "mute",
+    "vol_up",
+    "vol_down",
+    "lock",
+    "mic",
+    "terminal",
+    "web",
+    "camera",
+    "record",
+)
+
+
+def _contrast_color(rgb: tuple[int, int, int]) -> tuple[int, int, int]:
+    lum = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]
+    return (18, 18, 20) if lum > 140 else (240, 240, 244)
+
+
+def _draw_badge_icon(
+    draw: ImageDraw.ImageDraw,
+    icon: str,
+    cx: float,
+    cy: float,
+    r: float,
+    color: tuple[int, int, int],
+    bg_color: tuple[int, int, int] = (22, 22, 25),
+) -> None:
+    """Draw crisp geometric vector glyph centered at (cx, cy) with radius r."""
+    s = max(4.0, r)
+    stroke = max(2, int(round(s * 0.22)))
+    if icon == "play":
+        draw.polygon(
+            [(cx - s * 0.55, cy - s * 0.78), (cx - s * 0.55, cy + s * 0.78), (cx + s * 0.78, cy)],
+            fill=color,
+        )
+    elif icon == "pause":
+        bw = max(2.5, s * 0.36)
+        gap = s * 0.22
+        draw.rounded_rectangle(
+            (cx - gap - bw, cy - s * 0.72, cx - gap, cy + s * 0.72), radius=1, fill=color
+        )
+        draw.rounded_rectangle(
+            (cx + gap, cy - s * 0.72, cx + gap + bw, cy + s * 0.72), radius=1, fill=color
+        )
+    elif icon == "next":
+        draw.polygon(
+            [(cx - s * 0.75, cy - s * 0.68), (cx - s * 0.75, cy + s * 0.68), (cx + s * 0.28, cy)],
+            fill=color,
+        )
+        draw.rectangle((cx + s * 0.36, cy - s * 0.68, cx + s * 0.68, cy + s * 0.68), fill=color)
+    elif icon == "prev":
+        draw.rectangle((cx - s * 0.68, cy - s * 0.68, cx - s * 0.36, cy + s * 0.68), fill=color)
+        draw.polygon(
+            [(cx + s * 0.75, cy - s * 0.68), (cx + s * 0.75, cy + s * 0.68), (cx - s * 0.28, cy)],
+            fill=color,
+        )
+    elif icon in ("mute", "vol_up", "vol_down"):
+        # Speaker body + cone
+        draw.rectangle((cx - s * 0.85, cy - s * 0.32, cx - s * 0.42, cy + s * 0.32), fill=color)
+        draw.polygon(
+            [
+                (cx - s * 0.45, cy - s * 0.32),
+                (cx + s * 0.08, cy - s * 0.78),
+                (cx + s * 0.08, cy + s * 0.78),
+                (cx - s * 0.45, cy + s * 0.32),
+            ],
+            fill=color,
+        )
+        if icon == "mute":
+            draw.line(
+                (cx + s * 0.32, cy - s * 0.36, cx + s * 0.86, cy + s * 0.36),
+                fill=color,
+                width=stroke,
+            )
+            draw.line(
+                (cx + s * 0.86, cy - s * 0.36, cx + s * 0.32, cy + s * 0.36),
+                fill=color,
+                width=stroke,
+            )
+        elif icon == "vol_up":
+            draw.arc(
+                (cx - s * 0.12, cy - s * 0.45, cx + s * 0.56, cy + s * 0.45),
+                start=-55,
+                end=55,
+                fill=color,
+                width=max(2, stroke - 1),
+            )
+            draw.arc(
+                (cx - s * 0.18, cy - s * 0.78, cx + s * 0.90, cy + s * 0.78),
+                start=-52,
+                end=52,
+                fill=color,
+                width=max(2, stroke - 1),
+            )
+        else:
+            draw.arc(
+                (cx - s * 0.08, cy - s * 0.45, cx + s * 0.62, cy + s * 0.45),
+                start=-55,
+                end=55,
+                fill=color,
+                width=max(2, stroke - 1),
+            )
+    elif icon == "lock":
+        draw.arc(
+            (cx - s * 0.46, cy - s * 0.88, cx + s * 0.46, cy + s * 0.08),
+            start=180,
+            end=360,
+            fill=color,
+            width=stroke,
+        )
+        draw.rounded_rectangle(
+            (cx - s * 0.62, cy - s * 0.25, cx + s * 0.62, cy + s * 0.78), radius=2, fill=color
+        )
+        draw.ellipse((cx - s * 0.16, cy + s * 0.10, cx + s * 0.16, cy + s * 0.42), fill=bg_color)
+    elif icon == "mic":
+        draw.rounded_rectangle(
+            (cx - s * 0.32, cy - s * 0.82, cx + s * 0.32, cy + s * 0.18),
+            radius=max(2, int(s * 0.32)),
+            fill=color,
+        )
+        draw.arc(
+            (cx - s * 0.62, cy - s * 0.28, cx + s * 0.62, cy + s * 0.56),
+            start=0,
+            end=180,
+            fill=color,
+            width=max(2, stroke - 1),
+        )
+        draw.line((cx, cy + s * 0.56, cx, cy + s * 0.84), fill=color, width=max(2, stroke - 1))
+        draw.line(
+            (cx - s * 0.36, cy + s * 0.84, cx + s * 0.36, cy + s * 0.84),
+            fill=color,
+            width=max(2, stroke - 1),
+        )
+    elif icon == "terminal":
+        draw.rounded_rectangle(
+            (cx - s * 0.88, cy - s * 0.64, cx + s * 0.88, cy + s * 0.64),
+            radius=2,
+            outline=color,
+            width=max(2, stroke - 1),
+        )
+        draw.line(
+            (cx - s * 0.52, cy - s * 0.24, cx - s * 0.16, cy),
+            fill=color,
+            width=max(2, stroke - 1),
+        )
+        draw.line(
+            (cx - s * 0.16, cy, cx - s * 0.52, cy + s * 0.24),
+            fill=color,
+            width=max(2, stroke - 1),
+        )
+        draw.line(
+            (cx + s * 0.04, cy + s * 0.26, cx + s * 0.50, cy + s * 0.26),
+            fill=color,
+            width=max(2, stroke - 1),
+        )
+    elif icon == "web":
+        draw.ellipse(
+            (cx - s * 0.78, cy - s * 0.78, cx + s * 0.78, cy + s * 0.78),
+            outline=color,
+            width=max(2, stroke - 1),
+        )
+        draw.ellipse(
+            (cx - s * 0.34, cy - s * 0.78, cx + s * 0.34, cy + s * 0.78),
+            outline=color,
+            width=1,
+        )
+        draw.line((cx - s * 0.76, cy, cx + s * 0.76, cy), fill=color, width=1)
+    elif icon == "camera":
+        draw.rounded_rectangle(
+            (cx - s * 0.88, cy - s * 0.42, cx + s * 0.88, cy + s * 0.68),
+            radius=2,
+            fill=color,
+        )
+        draw.rectangle((cx - s * 0.36, cy - s * 0.68, cx + s * 0.36, cy - s * 0.38), fill=color)
+        draw.ellipse((cx - s * 0.36, cy - s * 0.18, cx + s * 0.36, cy + s * 0.52), fill=bg_color)
+        draw.ellipse((cx - s * 0.18, cy, cx + s * 0.18, cy + s * 0.34), fill=color)
+    elif icon == "record":
+        draw.ellipse(
+            (cx - s * 0.78, cy - s * 0.78, cx + s * 0.78, cy + s * 0.78),
+            outline=color,
+            width=max(2, stroke - 1),
+        )
+        draw.ellipse((cx - s * 0.42, cy - s * 0.42, cx + s * 0.42, cy + s * 0.42), fill=color)
+
+
+def _split_badge_lines(text: str) -> list[str]:
+    cleaned = text.strip().replace("|", "\n").replace("\\n", "\n")
+    if not cleaned:
+        return []
+    raw_lines = [line.strip() for line in cleaned.splitlines() if line.strip()]
+    if len(raw_lines) >= 2:
+        return [raw_lines[0][:9], raw_lines[1][:9]]
+    single = raw_lines[0]
+    if len(single) > 7 and " " in single:
+        left, right = single.split(" ", 1)
+        return [left[:9], right.strip()[:9]]
+    return [single[:9]]
+
+
+def _fit_font(
+    draw: ImageDraw.ImageDraw,
+    lines: list[str],
+    max_width: int,
+    candidates: tuple[int, ...] = (18, 15, 13, 11),
+) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    for size in candidates:
+        font = _load_bold_font(size)
+        widest = 0.0
+        for line in lines:
+            bbox = draw.textbbox((0, 0), line, font=font)
+            widest = max(widest, bbox[2] - bbox[0])
+        if widest <= max_width or size == candidates[-1]:
+            return font
+    return _load_bold_font(candidates[-1])
+
+
+def _draw_centered_lines(
+    draw: ImageDraw.ImageDraw,
+    lines: list[str],
+    center_x: float,
+    box_top: float,
+    box_bottom: float,
+    max_width: int,
+    fill: tuple[int, int, int],
+    sizes: tuple[int, ...] = (18, 15, 13, 11),
+) -> None:
+    if not lines:
+        return
+    font = _fit_font(draw, lines, max_width, sizes)
+    gap = 4 if len(lines) > 1 else 2
+    metrics = [draw.textbbox((0, 0), line, font=font) for line in lines]
+    heights = [b[3] - b[1] for b in metrics]
+    total_h = sum(heights) + gap * (len(lines) - 1)
+    y = box_top + (box_bottom - box_top - total_h) / 2
+    for line, bbox, h in zip(lines, metrics, heights):
+        tw = bbox[2] - bbox[0]
+        draw.text((center_x - tw / 2, y - bbox[1]), line, fill=fill, font=font)
+        y += h + gap
+
+
 def render_badge_image(
     text: str,
-    bg_color: tuple[int, int, int] = (20, 28, 42),
-    fg_color: tuple[int, int, int] = (235, 245, 255),
-    accent_color: tuple[int, int, int] = (0, 170, 255),
+    bg_color: tuple[int, int, int] = (22, 22, 25),
+    fg_color: tuple[int, int, int] = (236, 236, 239),
+    accent_color: tuple[int, int, int] = (217, 119, 36),
     size: tuple[int, int] = DISPLAY_KEY_SIZE,
+    style: str = "framed",
+    icon: str = "",
 ) -> Image.Image:
-    """Generate a clean original badge image with text for a display key."""
+    """Generate a clean badge image with optional vector icon and 2-line text."""
     img = Image.new("RGB", size, bg_color)
     draw = ImageDraw.Draw(img)
     w, h = size
-    # Subtle rounded border accent
-    draw.rounded_rectangle((2, 2, w - 3, h - 3), radius=10, outline=accent_color, width=2)
-    font: ImageFont.FreeTypeFont | ImageFont.ImageFont
-    try:
-        font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 18)
-    except OSError:
-        font = ImageFont.load_default()
-    label = text.strip()[:8] or "KEY"
-    bbox = draw.textbbox((0, 0), label, font=font)
-    tw = bbox[2] - bbox[0]
-    th = bbox[3] - bbox[1]
-    draw.text(((w - tw) / 2, (h - th) / 2 - bbox[1]), label, fill=fg_color, font=font)
+    style_key = style if style in BADGE_STYLES else "framed"
+    icon_key = icon if icon in BADGE_ICONS else ""
+    lines = _split_badge_lines(text)
+    if not lines and not icon_key:
+        lines = ["KEY"]
+
+    if style_key == "framed":
+        draw.rounded_rectangle((2, 2, w - 3, h - 3), radius=10, outline=accent_color, width=2)
+        if icon_key and lines:
+            _draw_badge_icon(
+                draw, icon_key, w / 2, h * 0.34, min(w, h) * 0.16, accent_color, bg_color
+            )
+            _draw_centered_lines(
+                draw, lines, w / 2, h * 0.54, h - 8, w - 14, fg_color, (13, 12, 10)
+            )
+        elif icon_key:
+            _draw_badge_icon(draw, icon_key, w / 2, h / 2, min(w, h) * 0.27, accent_color, bg_color)
+        else:
+            _draw_centered_lines(draw, lines, w / 2, 8, h - 8, w - 14, fg_color)
+    elif style_key == "solid_bar":
+        draw.rectangle((0, 0, w - 1, 5), fill=accent_color)
+        draw.rectangle((0, 5, w - 1, h - 1), outline=(48, 48, 56), width=1)
+        if icon_key and lines:
+            _draw_badge_icon(
+                draw, icon_key, w / 2, h * 0.37, min(w, h) * 0.16, accent_color, bg_color
+            )
+            _draw_centered_lines(
+                draw, lines, w / 2, h * 0.57, h - 6, w - 12, fg_color, (13, 12, 10)
+            )
+        elif icon_key:
+            _draw_badge_icon(
+                draw, icon_key, w / 2, h * 0.54, min(w, h) * 0.26, accent_color, bg_color
+            )
+        else:
+            _draw_centered_lines(draw, lines, w / 2, 10, h - 6, w - 12, fg_color)
+    elif style_key == "minimal":
+        if icon_key and lines:
+            _draw_badge_icon(draw, icon_key, w / 2, h * 0.31, min(w, h) * 0.16, fg_color, bg_color)
+            _draw_centered_lines(
+                draw, lines, w / 2, h * 0.52, h - 14, w - 10, fg_color, (13, 12, 10)
+            )
+        elif icon_key:
+            _draw_badge_icon(draw, icon_key, w / 2, h * 0.45, min(w, h) * 0.26, fg_color, bg_color)
+        else:
+            _draw_centered_lines(draw, lines, w / 2, 8, h - 14, w - 10, fg_color)
+        bar_w = max(18, w // 3)
+        draw.rectangle(
+            ((w - bar_w) // 2, h - 9, (w + bar_w) // 2, h - 7),
+            fill=accent_color,
+        )
+    else:  # split header band
+        band_h = max(20, int(h * 0.35))
+        draw.rectangle((0, 0, w - 1, band_h - 1), fill=accent_color)
+        band_fg = _contrast_color(accent_color)
+        if icon_key:
+            _draw_badge_icon(
+                draw, icon_key, w / 2, band_h / 2, min(w, band_h) * 0.34, band_fg, accent_color
+            )
+            _draw_centered_lines(
+                draw,
+                lines or ["KEY"],
+                w / 2,
+                band_h + 4,
+                h - 5,
+                w - 10,
+                fg_color,
+                (16, 14, 12, 10),
+            )
+        elif len(lines) >= 2:
+            _draw_centered_lines(
+                draw, [lines[0]], w / 2, 2, band_h - 2, w - 10, band_fg, (13, 11, 10)
+            )
+            _draw_centered_lines(
+                draw, [lines[1]], w / 2, band_h + 4, h - 5, w - 10, fg_color, (16, 14, 12, 10)
+            )
+        else:
+            _draw_centered_lines(draw, ["KEY"], w / 2, 2, band_h - 2, w - 10, band_fg, (11, 10))
+            _draw_centered_lines(
+                draw, lines, w / 2, band_h + 4, h - 5, w - 10, fg_color, (16, 14, 12, 10)
+            )
     return img
 
 
@@ -90,11 +444,7 @@ def render_banner_image(
     w, h = size
     draw.rectangle((0, 0, 3, h - 1), fill=accent_color)
     draw.rectangle((0, h - 2, w - 1, h - 1), fill=accent_color)
-    font: ImageFont.FreeTypeFont | ImageFont.ImageFont
-    try:
-        font = ImageFont.truetype("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", 14)
-    except OSError:
-        font = ImageFont.load_default()
+    font = _load_bold_font(14)
     label = text.strip()[:16] or "PROFILE"
     bbox = draw.textbbox((0, 0), label, font=font)
     tw = bbox[2] - bbox[0]

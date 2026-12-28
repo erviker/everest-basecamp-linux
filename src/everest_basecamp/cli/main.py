@@ -6,9 +6,20 @@ import argparse
 import json
 import logging
 import sys
+from dataclasses import asdict
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
+from ..ai.hooks import apply_action_plan, request_ai_plan
+from ..ai.macro_dsl import (
+    build_capability_schema,
+    compile_macro_sequence,
+    resolve_key_entry,
+    text_to_macro_steps,
+)
+from ..ai.mcp_server import serve_mcp_stdio
+from ..config.store import apply_config_patch, load_config, save_config
 from ..daemon.service import (
     EverestDaemon,
     apply_dock_settings,
@@ -16,6 +27,7 @@ from ..daemon.service import (
     send_ipc_request,
     upload_dock_banner_request,
 )
+from ..data import load_functions, load_keymap
 from ..protocol.constants import DISPLAY_KEY_SIZE, DOCK_MENU_APP_NAMES, DOCK_SCREENSAVER_SIZE
 from ..protocol.device import EverestDevice
 from ..protocol.display import load_image_rgb565_le
@@ -218,11 +230,53 @@ def build_parser() -> argparse.ArgumentParser:
     p_key.add_argument("src_dll_id", type=int)
     p_key.add_argument("target_value", type=int)
 
-    p_macro = sub.add_parser("macro", help="Upload a simple macro from JSON steps")
-    p_macro.add_argument("src_dll_id", type=int)
-    p_macro.add_argument("steps_json")
-    p_macro.add_argument("--mode", type=int, default=1)
+    p_macro = sub.add_parser("macro", help="Compile or upload a macro via DSL, text, or JSON")
+    p_macro.add_argument("src_dll_id", nargs="?", type=int, help="Target key DLL ID (legacy)")
+    p_macro.add_argument("steps_json", nargs="?", help="JSON step list (legacy)")
+    p_macro.add_argument("--key", help="Target key name or dll_id (e.g. F1, Caps Lock, 112)")
+    p_macro.add_argument("--sequence", help='Macro DSL, e.g. "Ctrl+Shift+C, wait:50, Enter"')
+    p_macro.add_argument("--text", help="Expand plain text into key tap steps")
+    p_macro.add_argument("--steps", help="JSON step array override")
+    p_macro.add_argument("--delay", type=int, default=20, help="Default step delay in ms")
+    p_macro.add_argument("--layout", choices=["iso_no", "ansi"], help="Keymap layout override")
+    p_macro.add_argument("--mode", type=int, default=1, choices=[1, 3, 4])
     p_macro.add_argument("--repeats", type=int, default=1)
+    p_macro.add_argument(
+        "--dry-run", action="store_true", help="Compile and print steps without uploading"
+    )
+
+    p_cfg = sub.add_parser("config", help="Read, patch, or inspect persistent configuration")
+    p_cfg_sub = p_cfg.add_subparsers(dest="action", required=True)
+    p_cfg_sub.add_parser("get", help="Print current configuration as JSON")
+    p_cfg_patch = p_cfg_sub.add_parser("patch", help="Validate and apply a JSON config patch")
+    p_cfg_patch.add_argument("patch_json", help="Partial AppConfig JSON object")
+    p_cfg_patch.add_argument("--file", dest="config_file", help="Override config.json path")
+    p_cfg_patch.add_argument(
+        "--apply", action="store_true", help="Also ask running daemon to reload config"
+    )
+    p_cfg_schema = p_cfg_sub.add_parser("schema", help="Print AI/MCP capability schema JSON")
+    p_cfg_schema.add_argument("--layout", choices=["iso_no", "ansi"], default="iso_no")
+
+    p_keys = sub.add_parser("keys", help="Inspect key names, dll_ids, and function codes")
+    p_keys_sub = p_keys.add_subparsers(dest="action", required=True)
+    p_keys_list = p_keys_sub.add_parser("list", help="List physical keys and function codes")
+    p_keys_list.add_argument("--layout", choices=["iso_no", "ansi"], help="Keymap layout")
+    p_keys_list.add_argument("--query", default="", help="Substring filter")
+
+    p_ai = sub.add_parser("ai", help="Invoke configured AI hooks for macro and config work")
+    p_ai_sub = p_ai.add_subparsers(dest="action", required=True)
+    p_ai_plan = p_ai_sub.add_parser("plan", help="Generate and preview a validated AI action plan")
+    p_ai_plan.add_argument("prompt", help="Natural language macro or config request")
+    p_ai_plan.add_argument("--task", choices=["auto", "macro", "config"], default="auto")
+    p_ai_apply = p_ai_sub.add_parser("apply", help="Generate and apply a validated AI action plan")
+    p_ai_apply.add_argument("prompt", help="Natural language macro or config request")
+    p_ai_apply.add_argument("--task", choices=["auto", "macro", "config"], default="auto")
+    p_ai_apply.add_argument("--dry-run", action="store_true", help="Preview without changing state")
+    p_ai_apply.add_argument(
+        "--config-only", action="store_true", help="Save config changes without hardware IPC"
+    )
+
+    sub.add_parser("mcp", help="Run built-in stdio JSON-RPC 2.0 MCP server for AI agents")
 
     p_dk = sub.add_parser("display-key", help="Upload image to display key D1..D4")
     p_dk.add_argument("key_index", type=int, choices=[1, 2, 3, 4])
@@ -286,10 +340,94 @@ def main(argv: list[str] | None = None) -> int:
     if args.subcommand == "daemon":
         EverestDaemon().serve_forever()
         return 0
+    if args.subcommand == "mcp":
+        return serve_mcp_stdio()
     if args.subcommand == "gui":
         from ..gui.app import run_gui
 
         return run_gui(smoke_test=bool(args.smoke_test))
+    if args.subcommand == "config":
+        if args.action == "schema":
+            print(json.dumps(build_capability_schema(args.layout), indent=2))
+            return 0
+        if args.action == "get":
+            print(json.dumps(asdict(load_config()), indent=2))
+            return 0
+        if args.action == "patch":
+            cfg_path = Path(args.config_file) if args.config_file else None
+            cfg = load_config(cfg_path)
+            try:
+                patch_obj = json.loads(args.patch_json)
+                changes = apply_config_patch(cfg, patch_obj)
+            except (json.JSONDecodeError, ValueError) as exc:
+                print(f"Error: {exc}", file=sys.stderr)
+                return 1
+            saved = save_config(cfg, cfg_path)
+            reloaded = False
+            if args.apply:
+                try:
+                    reloaded = bool(
+                        _dispatch({"cmd": "reload_config"}, direct=bool(args.direct)).get("ok")
+                    )
+                except Exception:
+                    reloaded = False
+            print(
+                json.dumps(
+                    {"ok": True, "path": str(saved), "changes": changes, "reloaded": reloaded},
+                    indent=2,
+                )
+            )
+            return 0
+    if args.subcommand == "keys" and args.action == "list":
+        cfg = load_config()
+        layout = args.layout or cfg.layout
+        keymap = load_keymap(layout)
+        funcs = load_functions()
+        q = str(args.query).strip().lower()
+        keys = [
+            {"dll_id": int(k["dll_id"]), "full_name": str(k["full_name"]), "label": str(k["label"])}
+            for k in keymap
+            if k.get("physical")
+            and (
+                not q
+                or q in str(k.get("full_name", "")).lower()
+                or q in str(k.get("label", "")).lower()
+            )
+        ]
+        matched_funcs: dict[str, dict[str, int]] = {}
+        for cat, items in funcs.items():
+            hits = {
+                fn: code
+                for fn, code in items.items()
+                if not q or q in fn.lower() or q in cat.lower()
+            }
+            if hits:
+                matched_funcs[cat] = hits
+        print(json.dumps({"layout": layout, "keys": keys, "functions": matched_funcs}, indent=2))
+        return 0
+    if args.subcommand == "ai":
+        cfg = load_config()
+        try:
+            plan = request_ai_plan(args.prompt, cfg, task=args.task)
+        except Exception as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+        if args.action == "plan" or getattr(args, "dry_run", False):
+            print(json.dumps({"ok": True, "plan": plan.to_dict()}, indent=2))
+            return 0
+        try:
+            result = apply_action_plan(
+                plan,
+                cfg,
+                lambda r: _dispatch(r, direct=bool(args.direct)),
+                lambda: save_config(cfg),
+                apply_hardware=not bool(args.config_only),
+            )
+        except Exception as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps({"ok": result["ok"], "plan": plan.to_dict(), "result": result}, indent=2))
+        return 0 if result["ok"] else 1
 
     req: dict[str, Any]
     if args.subcommand == "info":
@@ -327,10 +465,67 @@ def main(argv: list[str] | None = None) -> int:
     elif args.subcommand == "key":
         req = {"cmd": "remap_key", "src_dll_id": args.src_dll_id, "value": args.target_value}
     elif args.subcommand == "macro":
+        cfg = load_config()
+        layout = args.layout or cfg.layout
+        keymap = load_keymap(layout)
+        delay_ms = max(1, min(10000, int(args.delay)))
+        steps: list[dict[str, Any]]
+        try:
+            if args.sequence:
+                steps = compile_macro_sequence(args.sequence, keymap, default_delay_ms=delay_ms)
+            elif args.text:
+                steps = text_to_macro_steps(args.text, keymap, delay_ms=delay_ms)
+            elif args.steps:
+                steps = json.loads(args.steps)
+            elif args.steps_json:
+                steps = json.loads(args.steps_json)
+            else:
+                parser.error("Provide --sequence, --text, --steps, or legacy steps_json")
+                return 2
+        except (json.JSONDecodeError, ValueError) as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 1
+
+        target_ref: str | int | None = args.key if args.key is not None else args.src_dll_id
+        target_entry = resolve_key_entry(target_ref, keymap) if target_ref is not None else None
+        target_dll_id: int | None = (
+            int(target_entry["dll_id"])
+            if target_entry is not None
+            else (int(target_ref) if isinstance(target_ref, int) else None)
+        )
+        if args.dry_run:
+            total_ms = sum(int(s.get("delay_ms", delay_ms)) for s in steps)
+            print(
+                json.dumps(
+                    {
+                        "ok": True,
+                        "dry_run": True,
+                        "target_dll_id": target_dll_id,
+                        "target_key": str(target_entry["full_name"]) if target_entry else None,
+                        "step_count": len(steps),
+                        "total_ms": total_ms,
+                        "steps": steps,
+                    },
+                    indent=2,
+                )
+            )
+            return 0
+        if target_dll_id is None:
+            parser.error("Provide --key <name|dll_id> or positional src_dll_id to upload")
+            return 2
+        hw_steps = [
+            {
+                "key_byte": int(s["key_byte"]),
+                "page": int(s.get("page", 0)),
+                "action": int(s.get("action", 1)),
+                "delay_ms": int(s.get("delay_ms", delay_ms)),
+            }
+            for s in steps
+        ]
         req = {
             "cmd": "set_macro",
-            "src_dll_id": args.src_dll_id,
-            "steps": json.loads(args.steps_json),
+            "src_dll_id": target_dll_id,
+            "steps": hw_steps,
             "mode": args.mode,
             "repeats": args.repeats,
         }

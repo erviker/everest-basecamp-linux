@@ -1,4 +1,4 @@
-"""Lighting effects and interactive per-key RGB painter tab."""
+"""Lighting page: keyboard preview first, clean 2-column flat controls below."""
 
 from __future__ import annotations
 
@@ -11,7 +11,6 @@ from PySide6.QtWidgets import (
     QColorDialog,
     QComboBox,
     QFormLayout,
-    QGroupBox,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -22,16 +21,11 @@ from PySide6.QtWidgets import (
 
 from ..config.store import AppConfig
 from .keyboard_widget import KeyboardWidget
-
-
-def _text_on_color(hex_color: str) -> str:
-    col = QColor(hex_color)
-    lum = 0.299 * col.red() + 0.587 * col.green() + 0.114 * col.blue()
-    return "#0f172a" if lum > 150 else "#f8fafc"
+from .theme import make_section_header, make_vhairline, text_on_color
 
 
 class LightingTab(QWidget):
-    """Hardware lighting controls plus custom per-key RGB canvas."""
+    """Hardware lighting controls plus interactive per-key RGB painter."""
 
     def __init__(
         self,
@@ -48,13 +42,35 @@ class LightingTab(QWidget):
         self._color1 = prof.color1
         self._color2 = prof.color2
 
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 16, 20, 16)
-        layout.setSpacing(14)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(24, 18, 24, 18)
+        root.setSpacing(16)
 
-        box = QGroupBox("Hardware Effect")
-        form = QFormLayout(box)
-        form.setVerticalSpacing(10)
+        # Hardware visual first
+        root.addWidget(
+            make_section_header("Per-Key Canvas", "left click/drag to paint · right click to erase")
+        )
+        self.kb_widget = KeyboardWidget(layout=config.layout)
+        self.kb_widget.set_paint_mode(True)
+        self.kb_widget.set_paint_color(self._color1)
+        self.kb_widget.set_key_colors(prof.custom_colors)
+        root.addWidget(self.kb_widget, 1)
+
+        # 2-column flat controls below
+        cols = QHBoxLayout()
+        cols.setSpacing(24)
+
+        left = QVBoxLayout()
+        left.setSpacing(10)
+        left.addWidget(make_section_header("Effect"))
+        lform = QFormLayout()
+        lform.setHorizontalSpacing(18)
+        lform.setVerticalSpacing(9)
+
+        def _fl(txt: str) -> QLabel:
+            lbl = QLabel(txt)
+            lbl.setObjectName("FormLabel")
+            return lbl
 
         self.cmb_effect = QComboBox()
         for label, key in [
@@ -72,7 +88,7 @@ class LightingTab(QWidget):
         idx = self.cmb_effect.findData(prof.effect)
         if idx >= 0:
             self.cmb_effect.setCurrentIndex(idx)
-        form.addRow("Effect:", self.cmb_effect)
+        lform.addRow(_fl("Mode"), self.cmb_effect)
 
         self.cmb_mode = QComboBox()
         self.cmb_mode.addItem("Single Color", "single")
@@ -81,43 +97,7 @@ class LightingTab(QWidget):
         midx = self.cmb_mode.findData(prof.color_mode)
         if midx >= 0:
             self.cmb_mode.setCurrentIndex(midx)
-        form.addRow("Color Mode:", self.cmb_mode)
-
-        color_row = QHBoxLayout()
-        self.btn_color1 = QPushButton(self._color1)
-        self.btn_color1.clicked.connect(lambda: self._pick_color(1))
-        self.btn_color2 = QPushButton(self._color2)
-        self.btn_color2.clicked.connect(lambda: self._pick_color(2))
-        self._refresh_color_buttons()
-        color_row.addWidget(QLabel("Primary:"))
-        color_row.addWidget(self.btn_color1)
-        color_row.addSpacing(8)
-        color_row.addWidget(QLabel("Secondary:"))
-        color_row.addWidget(self.btn_color2)
-        color_row.addStretch()
-        form.addRow("Colors:", color_row)
-
-        bright_row = QHBoxLayout()
-        self.sld_brightness = QSlider(Qt.Orientation.Horizontal)
-        self.sld_brightness.setRange(0, 100)
-        self.sld_brightness.setValue(prof.brightness)
-        self.lbl_brightness = QLabel(f"{prof.brightness}%")
-        self.lbl_brightness.setMinimumWidth(40)
-        self.sld_brightness.valueChanged.connect(lambda v: self.lbl_brightness.setText(f"{v}%"))
-        bright_row.addWidget(self.sld_brightness, 1)
-        bright_row.addWidget(self.lbl_brightness)
-        form.addRow("Brightness:", bright_row)
-
-        speed_row = QHBoxLayout()
-        self.sld_speed = QSlider(Qt.Orientation.Horizontal)
-        self.sld_speed.setRange(0, 100)
-        self.sld_speed.setValue(prof.speed)
-        self.lbl_speed = QLabel(f"{prof.speed}%")
-        self.lbl_speed.setMinimumWidth(40)
-        self.sld_speed.valueChanged.connect(lambda v: self.lbl_speed.setText(f"{v}%"))
-        speed_row.addWidget(self.sld_speed, 1)
-        speed_row.addWidget(self.lbl_speed)
-        form.addRow("Speed:", speed_row)
+        lform.addRow(_fl("Palette"), self.cmb_mode)
 
         self.cmb_direction = QComboBox()
         for label, key in [
@@ -132,44 +112,100 @@ class LightingTab(QWidget):
         didx = self.cmb_direction.findData(prof.direction)
         if didx >= 0:
             self.cmb_direction.setCurrentIndex(didx)
-        form.addRow("Direction:", self.cmb_direction)
+        lform.addRow(_fl("Direction"), self.cmb_direction)
+
+        color_row = QHBoxLayout()
+        color_row.setSpacing(8)
+        self.btn_color1 = QPushButton(self._color1)
+        self.btn_color1.setFixedWidth(96)
+        self.btn_color1.clicked.connect(lambda: self._pick_color(1))
+        self.btn_color2 = QPushButton(self._color2)
+        self.btn_color2.setFixedWidth(96)
+        self.btn_color2.clicked.connect(lambda: self._pick_color(2))
+        self._refresh_color_buttons()
+        color_row.addWidget(self.btn_color1)
+        color_row.addWidget(_fl("Secondary"))
+        color_row.addWidget(self.btn_color2)
+        color_row.addStretch()
+        lform.addRow(_fl("Primary"), color_row)
 
         self.chk_save_flash = QCheckBox("Save to keyboard flash (persistent)")
         self.chk_save_flash.setChecked(False)
-        form.addRow("", self.chk_save_flash)
+        lform.addRow(_fl(""), self.chk_save_flash)
+        left.addLayout(lform)
+        left.addStretch()
 
-        btn_row = QHBoxLayout()
-        btn_apply = QPushButton("Apply Lighting")
+        right = QVBoxLayout()
+        right.setSpacing(10)
+        right.addWidget(make_section_header("Output"))
+        rform = QFormLayout()
+        rform.setHorizontalSpacing(18)
+        rform.setVerticalSpacing(12)
+
+        bright_row = QHBoxLayout()
+        self.sld_brightness = QSlider(Qt.Orientation.Horizontal)
+        self.sld_brightness.setRange(0, 100)
+        self.sld_brightness.setValue(prof.brightness)
+        self.lbl_brightness = QLabel(f"{prof.brightness}%")
+        self.lbl_brightness.setObjectName("MonoValue")
+        self.lbl_brightness.setFixedWidth(40)
+        self.lbl_brightness.setAlignment(
+            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        )
+        self.sld_brightness.valueChanged.connect(lambda v: self.lbl_brightness.setText(f"{v}%"))
+        bright_row.addWidget(self.sld_brightness, 1)
+        bright_row.addWidget(self.lbl_brightness)
+        rform.addRow(_fl("Brightness"), bright_row)
+
+        speed_row = QHBoxLayout()
+        self.sld_speed = QSlider(Qt.Orientation.Horizontal)
+        self.sld_speed.setRange(0, 100)
+        self.sld_speed.setValue(prof.speed)
+        self.lbl_speed = QLabel(f"{prof.speed}%")
+        self.lbl_speed.setObjectName("MonoValue")
+        self.lbl_speed.setFixedWidth(40)
+        self.lbl_speed.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.sld_speed.valueChanged.connect(lambda v: self.lbl_speed.setText(f"{v}%"))
+        speed_row.addWidget(self.sld_speed, 1)
+        speed_row.addWidget(self.lbl_speed)
+        rform.addRow(_fl("Speed"), speed_row)
+        right.addLayout(rform)
+
+        right.addSpacing(8)
+        act_row1 = QHBoxLayout()
+        act_row1.setSpacing(8)
+        btn_apply = QPushButton("Apply Effect")
         btn_apply.setProperty("class", "primary")
         btn_apply.clicked.connect(self._apply_effect)
-        btn_apply_custom = QPushButton("Send Per-Key Colors")
+        btn_apply_custom = QPushButton("Send Per-Key")
         btn_apply_custom.clicked.connect(self._apply_custom)
+        act_row1.addWidget(btn_apply)
+        act_row1.addWidget(btn_apply_custom)
+        act_row1.addStretch()
+        right.addLayout(act_row1)
+
+        act_row2 = QHBoxLayout()
+        act_row2.setSpacing(8)
         btn_fill_all = QPushButton("Fill All Keys")
+        btn_fill_all.setProperty("class", "ghost")
         btn_fill_all.clicked.connect(self._fill_all)
-        btn_clear_paint = QPushButton("Clear Painted Keys")
+        btn_clear_paint = QPushButton("Clear Canvas")
         btn_clear_paint.setProperty("class", "danger")
         btn_clear_paint.clicked.connect(self._clear_paint)
-        btn_row.addWidget(btn_apply)
-        btn_row.addWidget(btn_apply_custom)
-        btn_row.addWidget(btn_fill_all)
-        btn_row.addWidget(btn_clear_paint)
-        btn_row.addStretch()
+        act_row2.addWidget(btn_fill_all)
+        act_row2.addWidget(btn_clear_paint)
+        act_row2.addStretch()
+        right.addLayout(act_row2)
+
         self.lbl_status = QLabel("")
-        btn_row.addWidget(self.lbl_status)
-        form.addRow("", btn_row)
+        self.lbl_status.setObjectName("MutedText")
+        right.addWidget(self.lbl_status)
+        right.addStretch()
 
-        layout.addWidget(box)
-
-        paint_box = QGroupBox(
-            "Per-Key RGB Painter (left click/drag to paint · right click to erase)"
-        )
-        paint_layout = QVBoxLayout(paint_box)
-        self.kb_widget = KeyboardWidget(layout=config.layout)
-        self.kb_widget.set_paint_mode(True)
-        self.kb_widget.set_paint_color(self._color1)
-        self.kb_widget.set_key_colors(prof.custom_colors)
-        paint_layout.addWidget(self.kb_widget)
-        layout.addWidget(paint_box, 1)
+        cols.addLayout(left, 11)
+        cols.addWidget(make_vhairline())
+        cols.addLayout(right, 9)
+        root.addLayout(cols)
 
     def set_keyboard_layout(self, layout: str) -> None:
         self.kb_widget.set_layout(layout)
@@ -192,16 +228,19 @@ class LightingTab(QWidget):
         self.sld_speed.setValue(prof.speed)
         self.kb_widget.set_paint_color(self._color1)
         self.kb_widget.set_key_colors(prof.custom_colors)
-        self.lbl_status.setText(f"Loaded Profile {profile}")
+        self.lbl_status.setText(f"loaded profile {profile}")
 
     def _refresh_color_buttons(self) -> None:
+        mono = '"JetBrains Mono", "DejaVu Sans Mono", monospace'
         self.btn_color1.setText(self._color1)
         self.btn_color1.setStyleSheet(
-            f"background-color: {self._color1}; color: {_text_on_color(self._color1)}; font-weight: 600;"
+            f"background-color: {self._color1}; color: {text_on_color(self._color1)}; "
+            f"border: 1px solid #3a3a42; font-family: {mono}; font-weight: 600;"
         )
         self.btn_color2.setText(self._color2)
         self.btn_color2.setStyleSheet(
-            f"background-color: {self._color2}; color: {_text_on_color(self._color2)}; font-weight: 600;"
+            f"background-color: {self._color2}; color: {text_on_color(self._color2)}; "
+            f"border: 1px solid #3a3a42; font-family: {mono}; font-weight: 600;"
         )
 
     def _pick_color(self, slot: int) -> None:
@@ -218,7 +257,7 @@ class LightingTab(QWidget):
 
     def _fill_all(self) -> None:
         self.kb_widget.fill_all_keys(self._color1)
-        self.lbl_status.setText(f"Filled all keys with {self._color1}")
+        self.lbl_status.setText(f"filled all keys with {self._color1}")
 
     def _apply_effect(self) -> None:
         eff = str(self.cmb_effect.currentData())
@@ -249,9 +288,9 @@ class LightingTab(QWidget):
             prof.speed = speed
             prof.direction = direction
             self._save_cfg()
-            self.lbl_status.setText("Applied")
+            self.lbl_status.setText("effect applied")
         else:
-            self.lbl_status.setText(f"Error: {resp.get('error')}")
+            self.lbl_status.setText(f"error: {resp.get('error')}")
 
     def _apply_custom(self) -> None:
         colors = self.kb_widget.get_key_colors_hex()
@@ -266,12 +305,12 @@ class LightingTab(QWidget):
         if resp.get("ok"):
             self._config.get_profile(self._config.active_profile).custom_colors = colors
             self._save_cfg()
-            self.lbl_status.setText("Custom RGB sent")
+            self.lbl_status.setText("per-key colors sent")
         else:
-            self.lbl_status.setText(f"Error: {resp.get('error')}")
+            self.lbl_status.setText(f"error: {resp.get('error')}")
 
     def _clear_paint(self) -> None:
         self.kb_widget.set_key_colors({})
         self._config.get_profile(self._config.active_profile).custom_colors = {}
         self._save_cfg()
-        self.lbl_status.setText("Cleared")
+        self.lbl_status.setText("canvas cleared")

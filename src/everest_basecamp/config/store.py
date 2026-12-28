@@ -29,9 +29,13 @@ class DisplayKeyConfig:
 
     text: str = ""
     image_path: str = ""
-    bg_color: str = "#141c2a"
-    fg_color: str = "#ebf5ff"
-    accent_color: str = "#00aaff"
+    bg_color: str = "#161619"
+    fg_color: str = "#ececef"
+    accent_color: str = "#d97724"
+    badge_style: str = "framed"  # framed, solid_bar, minimal, split
+    icon: str = (
+        ""  # "", play, pause, next, prev, mute, vol_up, vol_down, lock, mic, terminal, web, camera, record
+    )
     action_type: str = "none"  # none, command, media, volume, profile, lock, url
     action_value: str = ""
 
@@ -67,10 +71,16 @@ class ProfileConfig:
     custom_colors: dict[str, str] = field(default_factory=dict)  # str(matrix_id) -> "#RRGGBB"
     display_keys: dict[str, DisplayKeyConfig] = field(
         default_factory=lambda: {
-            "1": DisplayKeyConfig(text="PLAY", action_type="media", action_value="play-pause"),
-            "2": DisplayKeyConfig(text="NEXT", action_type="media", action_value="next"),
-            "3": DisplayKeyConfig(text="MUTE", action_type="volume", action_value="mute"),
-            "4": DisplayKeyConfig(text="LOCK", action_type="lock", action_value=""),
+            "1": DisplayKeyConfig(
+                text="PLAY", icon="play", action_type="media", action_value="play-pause"
+            ),
+            "2": DisplayKeyConfig(
+                text="NEXT", icon="next", action_type="media", action_value="next"
+            ),
+            "3": DisplayKeyConfig(
+                text="MUTE", icon="mute", action_type="volume", action_value="mute"
+            ),
+            "4": DisplayKeyConfig(text="LOCK", icon="lock", action_type="lock", action_value=""),
         }
     )
     dock_custom_actions: dict[str, DockActionConfig] = field(
@@ -102,6 +112,22 @@ class DockConfig:
 
 
 @dataclass
+class AiConfig:
+    """AI hook configuration for macro authoring and config patching.
+
+    Only the name of the environment variable holding an API key is stored here,
+    never the secret value itself.
+    """
+
+    enabled: bool = False
+    endpoint: str = "http://127.0.0.1:11434/v1"
+    model: str = ""
+    api_key_env: str = "EVEREST_AI_API_KEY"
+    hook_command: str = ""
+    timeout_sec: float = 30.0
+
+
+@dataclass
 class AppConfig:
     """Root application configuration."""
 
@@ -109,6 +135,7 @@ class AppConfig:
     active_profile: int = 1
     game_mode: bool = False
     dock: DockConfig = field(default_factory=DockConfig)
+    ai: AiConfig = field(default_factory=AiConfig)
     profiles: dict[str, ProfileConfig] = field(
         default_factory=lambda: {str(i): ProfileConfig(name=f"Profile {i}") for i in range(1, 6)}
     )
@@ -124,9 +151,11 @@ def _dict_to_display_key(data: dict[str, Any]) -> DisplayKeyConfig:
     return DisplayKeyConfig(
         text=str(data.get("text", "")),
         image_path=str(data.get("image_path", "")),
-        bg_color=str(data.get("bg_color", "#141c2a")),
-        fg_color=str(data.get("fg_color", "#ebf5ff")),
-        accent_color=str(data.get("accent_color", "#00aaff")),
+        bg_color=str(data.get("bg_color", "#161619")),
+        fg_color=str(data.get("fg_color", "#ececef")),
+        accent_color=str(data.get("accent_color", "#d97724")),
+        badge_style=str(data.get("badge_style", "framed")),
+        icon=str(data.get("icon", "")),
         action_type=str(data.get("action_type", "none")),
         action_value=str(data.get("action_value", "")),
     )
@@ -205,13 +234,260 @@ def load_config(path: Path | None = None) -> AppConfig:
             dock_custom_actions=custom_actions,
         )
 
+    ai_raw = raw.get("ai", {})
+    if not isinstance(ai_raw, dict):
+        ai_raw = {}
+    ai = AiConfig(
+        enabled=bool(ai_raw.get("enabled", False)),
+        endpoint=str(ai_raw.get("endpoint", "http://127.0.0.1:11434/v1")),
+        model=str(ai_raw.get("model", "")),
+        api_key_env=str(ai_raw.get("api_key_env", "EVEREST_AI_API_KEY")),
+        hook_command=str(ai_raw.get("hook_command", "")),
+        timeout_sec=max(1.0, min(300.0, float(ai_raw.get("timeout_sec", 30.0)))),
+    )
+
     return AppConfig(
         layout=str(raw.get("layout", "iso_no")),
         active_profile=max(1, min(5, int(raw.get("active_profile", 1)))),
         game_mode=bool(raw.get("game_mode", False)),
         dock=dock,
+        ai=ai,
         profiles=profiles,
     )
+
+
+_VALID_ACTION_TYPES = {"none", "command", "media", "volume", "profile", "lock", "url"}
+_VALID_LAYOUTS = {"iso_no", "ansi"}
+_VALID_COLOR_MODES = {"single", "dual", "rainbow"}
+_VALID_DOCK_KEYS = {
+    "sync_clock",
+    "is_digital_clock",
+    "is_12hr",
+    "push_telemetry",
+    "net_max_mbps",
+    "screensaver_enabled",
+    "screensaver_type",
+    "screensaver_delay_sec",
+    "turn_off_enabled",
+    "turn_off_sec",
+    "screensaver_image",
+    "menus",
+    "menu_color",
+    "display_brightness_sync",
+    "display_brightness",
+    "pixel_shift_time",
+    "notify_timer_end",
+}
+_VALID_AI_KEYS = {"enabled", "endpoint", "model", "api_key_env", "hook_command", "timeout_sec"}
+_VALID_DK_KEYS = {
+    "text",
+    "image_path",
+    "bg_color",
+    "fg_color",
+    "accent_color",
+    "badge_style",
+    "icon",
+    "action_type",
+    "action_value",
+}
+
+
+def _require_hex(value: Any, field_name: str) -> str:
+    text = str(value).strip()
+    if len(text) != 7 or not text.startswith("#"):
+        raise ValueError(f"{field_name} must be a #RRGGBB hex color, got {text!r}")
+    int(text[1:], 16)
+    return text.lower()
+
+
+def _require_int_range(value: Any, lo: int, hi: int, field_name: str) -> int:
+    if isinstance(value, bool):
+        raise ValueError(f"{field_name} must be an integer between {lo} and {hi}")
+    iv = int(value)
+    if not (lo <= iv <= hi):
+        raise ValueError(f"{field_name} must be between {lo} and {hi}, got {iv}")
+    return iv
+
+
+def apply_config_patch(cfg: AppConfig, patch: dict[str, Any]) -> list[str]:
+    """Validate and deep-merge a partial configuration patch into ``cfg``.
+
+    Returns a list of human-readable change descriptions. Raises ``ValueError``
+    on unknown keys or invalid field values without silently corrupting state.
+    """
+    if not isinstance(patch, dict):
+        raise ValueError("Config patch must be a JSON object")
+
+    changes: list[str] = []
+    allowed_top = {"layout", "active_profile", "game_mode", "dock", "ai", "profiles"}
+    for key in patch:
+        if key not in allowed_top:
+            raise ValueError(f"Unknown top-level config key: {key!r}")
+
+    if "layout" in patch:
+        layout = str(patch["layout"]).strip().lower()
+        if layout not in _VALID_LAYOUTS:
+            raise ValueError(f"layout must be one of {sorted(_VALID_LAYOUTS)}")
+        cfg.layout = layout
+        changes.append(f"layout = {layout}")
+
+    if "active_profile" in patch:
+        prof_idx = _require_int_range(patch["active_profile"], 1, 5, "active_profile")
+        cfg.active_profile = prof_idx
+        changes.append(f"active_profile = {prof_idx}")
+
+    if "game_mode" in patch:
+        cfg.game_mode = bool(patch["game_mode"])
+        changes.append(f"game_mode = {cfg.game_mode}")
+
+    if "dock" in patch:
+        dock_patch = patch["dock"]
+        if not isinstance(dock_patch, dict):
+            raise ValueError("dock patch must be an object")
+        for key, val in dock_patch.items():
+            if key not in _VALID_DOCK_KEYS:
+                raise ValueError(f"Unknown dock config key: {key!r}")
+            if key == "menus":
+                if not isinstance(val, dict):
+                    raise ValueError("dock.menus must be an object of app -> bool")
+                for mname, mval in val.items():
+                    if mname not in DOCK_MENU_APP_NAMES:
+                        raise ValueError(f"Unknown dock menu app: {mname!r}")
+                    cfg.dock.menus[mname] = bool(mval)
+                    changes.append(f"dock.menus.{mname} = {bool(mval)}")
+            elif key == "menu_color":
+                cfg.dock.menu_color = _require_hex(val, "dock.menu_color")
+                changes.append(f"dock.menu_color = {cfg.dock.menu_color}")
+            elif key == "display_brightness":
+                cfg.dock.display_brightness = _require_int_range(val, 0, 100, key)
+                changes.append(f"dock.display_brightness = {cfg.dock.display_brightness}")
+            elif key == "pixel_shift_time":
+                cfg.dock.pixel_shift_time = _require_int_range(val, 0, 200, key)
+                changes.append(f"dock.pixel_shift_time = {cfg.dock.pixel_shift_time}")
+            elif key in ("screensaver_delay_sec", "turn_off_sec"):
+                iv = _require_int_range(val, 0, 86400, f"dock.{key}")
+                setattr(cfg.dock, key, iv)
+                changes.append(f"dock.{key} = {iv}")
+            elif key == "net_max_mbps":
+                fv = float(val)
+                if fv <= 0:
+                    raise ValueError("dock.net_max_mbps must be positive")
+                cfg.dock.net_max_mbps = fv
+                changes.append(f"dock.net_max_mbps = {fv}")
+            elif key in ("screensaver_type", "screensaver_image"):
+                setattr(cfg.dock, key, str(val))
+                changes.append(f"dock.{key} = {val}")
+            else:
+                setattr(cfg.dock, key, bool(val))
+                changes.append(f"dock.{key} = {bool(val)}")
+
+    if "ai" in patch:
+        ai_patch = patch["ai"]
+        if not isinstance(ai_patch, dict):
+            raise ValueError("ai patch must be an object")
+        for key, val in ai_patch.items():
+            if key not in _VALID_AI_KEYS:
+                raise ValueError(f"Unknown ai config key: {key!r}")
+            if key == "enabled":
+                cfg.ai.enabled = bool(val)
+            elif key == "timeout_sec":
+                fv = float(val)
+                if not (1.0 <= fv <= 300.0):
+                    raise ValueError("ai.timeout_sec must be between 1 and 300")
+                cfg.ai.timeout_sec = fv
+            else:
+                setattr(cfg.ai, key, str(val).strip())
+            changes.append(f"ai.{key} = {getattr(cfg.ai, key)}")
+
+    if "profiles" in patch:
+        profs_patch = patch["profiles"]
+        if not isinstance(profs_patch, dict):
+            raise ValueError("profiles patch must be an object keyed by '1'..'5'")
+        for pk, pv in profs_patch.items():
+            pidx = _require_int_range(pk, 1, 5, "profile index")
+            if not isinstance(pv, dict):
+                raise ValueError(f"profiles.{pidx} must be an object")
+            prof = cfg.get_profile(pidx)
+            for key, val in pv.items():
+                if key == "name":
+                    prof.name = str(val).strip() or prof.name
+                    changes.append(f"profiles.{pidx}.name = {prof.name}")
+                elif key == "effect":
+                    prof.effect = str(val).strip().lower()
+                    changes.append(f"profiles.{pidx}.effect = {prof.effect}")
+                elif key == "brightness":
+                    prof.brightness = _require_int_range(val, 0, 100, f"profiles.{pidx}.brightness")
+                    changes.append(f"profiles.{pidx}.brightness = {prof.brightness}")
+                elif key == "speed":
+                    prof.speed = _require_int_range(val, 0, 100, f"profiles.{pidx}.speed")
+                    changes.append(f"profiles.{pidx}.speed = {prof.speed}")
+                elif key == "color_mode":
+                    mode = str(val).strip().lower()
+                    if mode not in _VALID_COLOR_MODES:
+                        raise ValueError(f"color_mode must be one of {sorted(_VALID_COLOR_MODES)}")
+                    prof.color_mode = mode
+                    changes.append(f"profiles.{pidx}.color_mode = {mode}")
+                elif key in ("color1", "color2"):
+                    hx = _require_hex(val, f"profiles.{pidx}.{key}")
+                    setattr(prof, key, hx)
+                    changes.append(f"profiles.{pidx}.{key} = {hx}")
+                elif key == "direction":
+                    prof.direction = str(val).strip().lower()
+                    changes.append(f"profiles.{pidx}.direction = {prof.direction}")
+                elif key == "custom_colors":
+                    if not isinstance(val, dict):
+                        raise ValueError(f"profiles.{pidx}.custom_colors must be an object")
+                    for ck, cv in val.items():
+                        prof.custom_colors[str(int(ck))] = _require_hex(
+                            cv, f"profiles.{pidx}.custom_colors.{ck}"
+                        )
+                    changes.append(f"profiles.{pidx}.custom_colors updated ({len(val)} keys)")
+                elif key == "display_keys":
+                    if not isinstance(val, dict):
+                        raise ValueError(f"profiles.{pidx}.display_keys must be an object")
+                    for dk_k, dk_v in val.items():
+                        dk_idx = _require_int_range(dk_k, 1, 4, "display key index")
+                        if not isinstance(dk_v, dict):
+                            raise ValueError(f"display_keys.{dk_idx} must be an object")
+                        dk = prof.display_keys.setdefault(str(dk_idx), DisplayKeyConfig())
+                        for fk, fv in dk_v.items():
+                            if fk not in _VALID_DK_KEYS:
+                                raise ValueError(f"Unknown display_key field: {fk!r}")
+                            if fk in ("bg_color", "fg_color", "accent_color"):
+                                setattr(dk, fk, _require_hex(fv, f"D{dk_idx}.{fk}"))
+                            elif fk == "action_type":
+                                at = str(fv).strip().lower()
+                                if at not in _VALID_ACTION_TYPES:
+                                    raise ValueError(
+                                        f"action_type must be one of {sorted(_VALID_ACTION_TYPES)}"
+                                    )
+                                dk.action_type = at
+                            else:
+                                setattr(dk, fk, str(fv))
+                        changes.append(f"profiles.{pidx}.display_keys.{dk_idx} updated")
+                elif key == "dock_custom_actions":
+                    if not isinstance(val, dict):
+                        raise ValueError(f"profiles.{pidx}.dock_custom_actions must be an object")
+                    for btn, bcfg in val.items():
+                        if btn not in DOCK_BUTTON_NAMES:
+                            raise ValueError(f"Unknown dock button: {btn!r}")
+                        if not isinstance(bcfg, dict):
+                            raise ValueError(f"dock_custom_actions.{btn} must be an object")
+                        cur = prof.dock_custom_actions.setdefault(btn, DockActionConfig())
+                        if "action_type" in bcfg:
+                            at = str(bcfg["action_type"]).strip().lower()
+                            if at not in _VALID_ACTION_TYPES:
+                                raise ValueError(
+                                    f"action_type must be one of {sorted(_VALID_ACTION_TYPES)}"
+                                )
+                            cur.action_type = at
+                        if "action_value" in bcfg:
+                            cur.action_value = str(bcfg["action_value"])
+                        changes.append(f"profiles.{pidx}.dock_custom_actions.{btn} updated")
+                else:
+                    raise ValueError(f"Unknown profile config key: {key!r}")
+
+    return changes
 
 
 def save_config(cfg: AppConfig, path: Path | None = None) -> Path:

@@ -6,11 +6,12 @@ No proprietary Mountain binaries, DLLs, firmware blobs, or artwork are included 
 
 ## Features
 
-- **Modern Qt 6 Control Center**: Sidebar navigation, live connection pill, segmented `P1..P5` profile switcher, Game Mode toggle, active Media Dock app badge, and dark card layout
+- **Industrial Qt 6 Control Center**: Anodized gunmetal and warm amber hardware utility with left navigation rail, live connection indicator, segmented profile switcher, Game Mode toggle, AI Hooks dialog, and active Media Dock readout
 - **Lighting control**: All hardware effects (Static, Color Wave, Tornado, Breathing, Reactive, Matrix, Custom, Yeti, Off) with color pickers, dual color and rainbow modes, live brightness and speed readouts, direction, fill all keys, and optional flash save
 - **Per key RGB painter**: Interactive ANSI and ISO Norwegian (`Æ`, `Ø`, `Å`, `< >`, ISO Enter) keyboard canvas with hover tooltips, click and drag painting, and right click erase
-- **Key remapping and macros**: Remap keys to other keys, modifier shortcuts (Ctrl, Shift, Alt, Win), media controls, mouse buttons, profile switches, disable, or reset, plus multi step onboard macros with readable key names and tap helper
-- **Numpad display keys (D1 to D4)**: 72x72 RGB565 upload with original badge/text generator or custom image picker, slot mapping (`1..5`) read/write, and Linux PC action execution on press (command, MPRIS media via `playerctl`, PipeWire volume via `wpctl`, profile switch, session lock via `loginctl`, open URL)
+- **Key remapping and macros**: Category filtered and searchable key binding panel with live chord preview, one click Restore Default and Disable actions, live keyboard macro recording (fixed or real timing), plain text expansion, step reordering, batch delay editing, and total duration readout
+- **Numpad display keys (D1 to D4)**: 72x72 RGB565 OLED strip showing live previews and action summaries, 4 badge styles (`framed`, `solid_bar`, `minimal`, `split`), 13 built in geometric vector icons, 2 line text support, full background/text/accent color pickers, 5 hardware presets, Upload All 4 action, slot mapping (`1..5`), and contextual Linux PC action hints
+- **AI hooks and built in MCP server**: Macro DSL compiler (`Ctrl+Shift+C, wait:50, Enter`), validated JSON config patching, pluggable local CLI command hooks or OpenAI compatible endpoints (API key read from environment variable only), GUI AI Hooks assistant dialog, and stdio JSON-RPC 2.0 MCP server (`everest-basecamp mcp`)
 - **Media Dock integration**: Full support for all 8 dial apps (Clock/Stopwatch/Timer, Profile, Lighting Mode, Volume, Brightness, PC Info, rolling 60 s APM counter, and Custom Mode host actions), show/hide menu toggles, accent color, display brightness sync, turn off timer, pixel shift, `Timer End` desktop notifications, 240x204 screensaver upload/reset, live 128x32 profile banner preview and upload, and opt in subdevice firmware probing
 - **Daemon and CLI**: Background Unix domain socket daemon (`${XDG_RUNTIME_DIR}/everest-basecamp.sock`) paired with full CLI control and optional `--direct` fallback
 
@@ -60,8 +61,29 @@ everest-basecamp dock menus --enable clock,volume,pc_info,apm,custom_mode
 everest-basecamp dock color "#f3cc23"
 everest-basecamp dock brightness --sync
 everest-basecamp dock banner 1 --text "WORK"
+everest-basecamp keys list --query mute
+everest-basecamp macro --key F1 --sequence "Ctrl+Shift+C, wait:50, Enter" --dry-run
+everest-basecamp config schema
+everest-basecamp config patch '{"game_mode": false}'
+everest-basecamp ai plan "Bind F1 to Ctrl+Shift+C then Enter"
+everest-basecamp mcp
 everest-basecamp daemon
 everest-basecamp gui
+```
+
+### MCP Integration
+
+Add the built in stdio MCP server to any MCP compatible client:
+
+```json
+{
+  "mcpServers": {
+    "everest-basecamp": {
+      "command": "everest-basecamp",
+      "args": ["mcp"]
+    }
+  }
+}
 ```
 
 Pass `--direct` to bypass the background daemon socket and open the `hidraw` device directly (when the daemon is stopped).
