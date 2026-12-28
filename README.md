@@ -24,10 +24,12 @@ Firmware update, bootloader, sector erase, sector write, and factory flash reset
 ### udev Rules (required for non-root access)
 
 ```bash
-sudo cp packaging/99-everest-max.rules /etc/udev/rules.d/
+sudo rm -f /etc/udev/rules.d/99-everest-max.rules
+sudo cp packaging/70-everest-max.rules /etc/udev/rules.d/
 sudo udevadm control --reload-rules
-sudo udevadm trigger
 ```
+
+Replug the keyboard afterwards. The rule gives the user logged in at the machine access to the vendor interface only. The interfaces that carry keystrokes stay readable by root only. An older `99-everest-max.rules` let every member of `users` read them, so remove it.
 
 ### Nix Flake / NixOS
 

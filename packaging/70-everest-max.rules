@@ -1,0 +1,4 @@
+# Mountain Everest Max keyboard (3282:0001), vendor interface 03 only.
+# Interfaces 00 to 02 carry keystrokes and must stay readable by root only.
+# uaccess gives access to the user at the seat and only works in files numbered below 73, where logind applies it.
+SUBSYSTEM=="hidraw", ATTRS{modalias}=="usb:v3282p0001d*in03", TAG+="uaccess"

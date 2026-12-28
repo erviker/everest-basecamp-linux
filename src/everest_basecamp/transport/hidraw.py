@@ -94,9 +94,9 @@ class HidrawTransport(HidTransport):
         except OSError as exc:
             if exc.errno in (errno.EACCES, errno.EPERM):
                 raise TransportError(
-                    f"Permission denied opening {path}. Enable the NixOS udev rule for 3282:0001 "
-                    '(SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3282", ATTRS{idProduct}=="0001", '
-                    'MODE="0660", GROUP="users", TAG+="uaccess").'
+                    f"Permission denied opening {path}. Install packaging/70-everest-max.rules "
+                    "(the NixOS module does this) and replug the keyboard. Access also needs an "
+                    "active login session at this machine."
                 ) from exc
             raise TransportError(f"Failed to open {path}: {exc}") from exc
         self._fd = fd
