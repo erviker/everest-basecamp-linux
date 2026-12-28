@@ -14,8 +14,11 @@ log = logging.getLogger(__name__)
 class ActionBinding(Protocol):
     """Any configuration binding describing a Linux PC action."""
 
-    action_type: str
-    action_value: str
+    @property
+    def action_type(self) -> str: ...
+
+    @property
+    def action_value(self) -> str: ...
 
 
 def send_desktop_notification(title: str, summary: str) -> bool:
